@@ -110,7 +110,11 @@ try:
             # )
             time.sleep(5)
             print("Report page content is loaded.")
-            
+            # --- NEW SCROLLING CODE ---
+            print("Scrolling down the report page...")
+            driver.execute_script("window.scrollTo(0, document.body.scrollHeight);")
+            time.sleep(1) # Wait a moment for the page to settle after scrolling
+            # --- END OF NEW CODE ---
             screenshot_name = os.path.join(reports_folder, f"{student_name}_{student_id}_report.png")
             driver.save_screenshot(screenshot_name)
             print(f"Saved report screenshot as {screenshot_name}")
