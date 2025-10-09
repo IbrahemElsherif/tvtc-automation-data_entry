@@ -46,7 +46,7 @@ driver.get(TARGET_URL)
 print("Title:", driver.title)
 
 try:
-    df = pd.read_excel("test_2.xlsx")
+    df = pd.read_excel("شعبة 1.xlsx")
     print("Data loaded from Excel sheet.")
     
     for index, row in df.iterrows():
@@ -95,7 +95,7 @@ try:
             print("Clicked 'عرض السجل التدريبي'.")
 
             # --- HANDLE THE NEW TAB ---
-            WebDriverWait(driver, 10).until(EC.number_of_windows_to_be(2))
+            WebDriverWait(driver, 4).until(EC.number_of_windows_to_be(2))
             
             for handle in driver.window_handles:
                 if handle != main_tab:
