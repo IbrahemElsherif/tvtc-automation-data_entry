@@ -6,6 +6,7 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.common.action_chains import ActionChains
+from selenium.common.exceptions import NoSuchElementException # <-- Make sure this import is here
 import time
 import subprocess
 import pandas as pd
@@ -46,18 +47,15 @@ driver.get(TARGET_URL)
 print("Title:", driver.title)
 
 try:
-    df = pd.read_excel("شعبة 1.xlsx")
+    df = pd.read_excel("multiple_diplomas student.xlsx")
     print("Data loaded from Excel sheet.")
     
     for index, row in df.iterrows():
         try:
-            # --- THIS IS THE FIX ---
-            # Get the main tab's handle at the START of each loop iteration.
-            # This ensures we always have the correct handle before a new tab opens.
             main_tab = driver.current_window_handle
             
             student_name = row['اسم الطالب']
-            student_id = str(row['هوية الطالب'])
+            student_id = str(int(row['هوية الطالب'])) 
             
             print(f"\nProcessing student: {student_name} with ID: {student_id}")
             
@@ -73,29 +71,53 @@ try:
             confirm_button.click()
             print(f"Entered ID and clicked 'موافق' for {student_name}.")
             
-            institute_row_xpath = f"//td[contains(text(), 'معهد السعودي المتخصص العالي للتدريب')]/ancestor::tr"
-            institute_row_element = WebDriverWait(driver, 15).until(
-                EC.visibility_of_element_located((By.XPATH, institute_row_xpath))
+            target_institute = "معهد السعودي المتخصص العالي للتدريب"
+            target_program = "إدارة السلامة" 
+            target_type = "دبلوم" 
+
+            print(f"Searching for row with Institute: '{target_institute}' AND Program: '{target_program}'...")
+
+            correct_row_xpath = (
+                f"//tr[.//td[contains(text(), '{target_institute}')] and "
+                f".//td[contains(text(), '{target_program}')] and "
+                f".//td[contains(text(), '{target_type}')]]"
             )
-            print(f"Found the correct institute for {student_name}.")
-            
-            three_dots_locator = (By.XPATH, '//*[@id="root"]/div[1]/main/div/div[2]/div[3]/div/table/tbody/tr/td[10]/span')
-            three_dots_button = WebDriverWait(driver, 10).until(
-                EC.presence_of_element_located(three_dots_locator)
+            correct_row_element = WebDriverWait(driver, 15).until(
+                EC.visibility_of_element_located((By.XPATH, correct_row_xpath))
             )
-            actions = ActionChains(driver)
-            actions.move_to_element(three_dots_button).click().perform()
-            print("Clicked the three dots button.")
-            
-            report_link_xpath = "//button[contains(text(), 'عرض السجل التدريبي')]"
-            report_link = WebDriverWait(driver, 10).until(
-                EC.element_to_be_clickable((By.XPATH, report_link_xpath))
-            )
-            report_link.click()
-            print("Clicked 'عرض السجل التدريبي'.")
+            print(f"Found the correct row for {student_name}.")
+
+            # --- START OF THE FIX ---
+            # We will try to find the "three dots" SPAN first.
+            # If that fails, we will find the "View Plan" BUTTON.
+            try:
+                # ATTEMPT 1: Look for the 'three dots' <span> in the last cell
+                print("Attempting to find 'three dots' menu (span)...")
+                # Based on the HTML, the button is a span in the last cell
+                three_dots_span = correct_row_element.find_element(By.XPATH, ".//td[last()]//span")
+                
+                actions = ActionChains(driver)
+                actions.move_to_element(three_dots_span).click().perform()
+                print("Clicked the three dots span.")
+                
+                # Click the 'View Training Record' link from the pop-up
+                report_link_xpath = "//button[contains(text(), 'عرض السجل التدريبي')]"
+                report_link = WebDriverWait(driver, 10).until(
+                    EC.element_to_be_clickable((By.XPATH, report_link_xpath))
+                )
+                report_link.click()
+                print("Clicked 'عرض السجل التدريبي'.")
+
+            except NoSuchElementException:
+                # ATTEMPT 2: If 'three dots' <span> not found, look for the 'View Plan' <button>
+                print("'Three dots' span not found. Looking for 'View Training Plan' button...")
+                plan_button = correct_row_element.find_element(By.XPATH, ".//button[contains(., 'عرض الخطة التدريبية')]")
+                plan_button.click()
+                print("Clicked 'عرض الخطة التدريبية' button.")
+            # --- END OF THE FIX ---
 
             # --- HANDLE THE NEW TAB ---
-            WebDriverWait(driver, 4).until(EC.number_of_windows_to_be(2))
+            WebDriverWait(driver, 10).until(EC.number_of_windows_to_be(2))
             
             for handle in driver.window_handles:
                 if handle != main_tab:
@@ -104,17 +126,13 @@ try:
             driver.switch_to.window(report_tab)
             print("Switched to the new report tab.")
             
-            # report_title_xpath = "//td[contains(text(), 'السجل التدريبي')]"
-            # WebDriverWait(driver, 20).until(
-            #     EC.visibility_of_element_located((By.XPATH, report_title_xpath))
-            # )
             time.sleep(5)
             print("Report page content is loaded.")
-            # --- NEW SCROLLING CODE ---
+            
             print("Scrolling down the report page...")
             driver.execute_script("window.scrollTo(0, document.body.scrollHeight);")
-            time.sleep(1) # Wait a moment for the page to settle after scrolling
-            # --- END OF NEW CODE ---
+            time.sleep(1) 
+            
             screenshot_name = os.path.join(reports_folder, f"{student_name}_{student_id}_report.png")
             driver.save_screenshot(screenshot_name)
             print(f"Saved report screenshot as {screenshot_name}")
