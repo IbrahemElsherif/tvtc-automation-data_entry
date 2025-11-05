@@ -5,144 +5,296 @@ from webdriver_manager.chrome import ChromeDriverManager
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
+from selenium.common.exceptions import TimeoutException, NoSuchElementException
 import time
 import subprocess
 import pandas as pd
 import os
 
-# --- 1. SET YOUR SEARCH CRITERIA HERE ---
-PAGE_NUMBER_TO_CLICK = "3" 
-COURSE_NAME_TO_FIND = "م1 ش1 إدارة السلامة / مقدمة في السلامة والصحة المهنية " # Don't change
-YEAR_TO_FIND = "1446-1447"
-SEMESTER_TO_FIND = "الفصل الصيفي"
-# ----------------------------------------------------
-
-# --- Browser Setup (unchanged) ---
-reports_folder = "student_reports"
-if not os.path.exists(reports_folder):
-    os.makedirs(reports_folder)
-    print(f"Created directory: {reports_folder}")
-
-print("Closing all existing Brave browser processes...")
-try:
-    subprocess.run(["taskkill", "/f", "/im", "brave.exe"], check=True)
-    print("Brave browser processes terminated successfully.")
-except subprocess.CalledProcessError as e:
-    print(f"No Brave processes were found or an error occurred: {e}")
-except FileNotFoundError:
-    print("taskkill command not found. This script may only work on Windows.")
-time.sleep(2)
-
+# --- 1. GLOBAL BROWSER SETTINGS ---
 USER_DATA_DIR = r"C:\Users\ebrah\AppData\Local\BraveSoftware\Brave-Browser\User Data"
 PROFILE_NAME = "Profile 6"
 BRAVE_BINARY_LOCATION = r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"
+STUDENT_ID_COLUMN_NAME = "هوية الطالب"
+# ----------------------------------------------------
 
-options = webdriver.ChromeOptions()
-options.binary_location = BRAVE_BINARY_LOCATION
-options.add_argument(f"user-data-dir={USER_DATA_DIR}")
-options.add_argument(f"profile-directory={PROFILE_NAME}")
+def setup_driver():
+    """
+    Kills old processes, sets up the Brave browser profile, 
+    and returns the Selenium driver object.
+    (This function is unchanged)
+    """
+    reports_folder = "student_reports"
+    if not os.path.exists(reports_folder):
+        os.makedirs(reports_folder)
+        print(f"Created directory: {reports_folder}")
 
-service = Service(ChromeDriverManager().install())
-driver = webdriver.Chrome(service=service, options=options)
-
-TARGET_URL = "https://pt-web.tvtc.gov.sa/training/training-divisions/541413"
-driver.get(TARGET_URL)
-print("Title:", driver.title)
-
-try:
-    # --- PART 1: Find and Click the Correct Course ---
-    print(f"\nNavigating to page {PAGE_NUMBER_TO_CLICK}...")
-    page_button_xpath = f"//button[text()='{PAGE_NUMBER_TO_CLICK}']"
-    page_button = WebDriverWait(driver, 10).until(
-        EC.element_to_be_clickable((By.XPATH, page_button_xpath))
-    )
-    page_button.click()
-    print(f"Clicked on page {PAGE_NUMBER_TO_CLICK}.")
-    
+    print("Closing all existing Brave browser processes...")
+    try:
+        subprocess.run(["taskkill", "/f", "/im", "brave.exe"], check=True)
+        print("Brave browser processes terminated successfully.")
+    except subprocess.CalledProcessError as e:
+        print(f"No Brave processes were found or an error occurred: {e}")
+    except FileNotFoundError:
+        print("taskkill command not found. This script may only work on Windows.")
     time.sleep(2)
 
-    # --- NEW SEPARATED LOGIC ---
-    print(f"Searching for course card: '{COURSE_NAME_TO_FIND}' for semester '{SEMESTER_TO_FIND}'")
+    options = webdriver.ChromeOptions()
+    options.binary_location = BRAVE_BINARY_LOCATION
+    options.add_argument(f"user-data-dir={USER_DATA_DIR}")
+    options.add_argument(f"profile-directory={PROFILE_NAME}")
+
+    service = Service(ChromeDriverManager().install())
+    driver = webdriver.Chrome(service=service, options=options)
+    return driver
+
+def add_students_to_class(driver, file_name, diploma_id, class_id):
+    """
+    Loops through an Excel file and adds students to a specific class page.
+    Skips any student that causes an error (e.g., already added or not found).
+    (This function is unchanged)
+    """
     
-    # 1. Find ALL course cards on the page.
-    all_cards = WebDriverWait(driver, 10).until(
-        EC.presence_of_all_elements_located((By.XPATH, "//div[contains(@class, 'rounded-xl') and .//h2]"))
-    )
-    print(f"Found {len(all_cards)} course cards on the page.")
-
-    target_card = None
-    # 2. Loop through each card to find the correct one.
-    for card in all_cards:
-        card_text = card.text
-        # 3. Check if the card contains all three pieces of information.
-        if (COURSE_NAME_TO_FIND in card_text and
-            YEAR_TO_FIND in card_text and
-            SEMESTER_TO_FIND in card_text):
-            print("Found the matching course card.")
-            target_card = card
-            break # Stop the loop once we find the match
+    target_url = f"https://pt-web.tvtc.gov.sa/training/training-divisions/trainees/view/diploma/{diploma_id}/class/{class_id}/add-trainees"
     
-    # 4. If we found the card, find the button inside it and click.
-    if target_card:
-        trainee_button = target_card.find_element(By.XPATH, ".//button[contains(., 'تفاصيل المتدربين')]")
+    try:
+        df = pd.read_excel(file_name)
+        print(f"Data loaded from {file_name}.")
         
-        driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", trainee_button)
-        time.sleep(1)
-        
-        trainee_button.click()
-        print(f"Successfully clicked 'تفاصيل المتدربين' for the selected course.")
-    else:
-        # Raise an error if no matching card was found
-        raise Exception("Could not find a card that matches all criteria.")
-    # --- END OF NEW LOGIC ---
+        student_id = "UNKNOWN" # Initialize student_id here
 
-    # --- PART 2: Process Students on the New Page ---
-    print("\nNow on the trainee details page. Loading student data...")
-    time.sleep(3) 
+        for index, row in df.iterrows():
+            
+            try:
+                student_id = str(row[STUDENT_ID_COLUMN_NAME]) # Get ID
+                
+                # 1. Navigate
+                print(f"\nNavigating to 'Add Trainee' page...")
+                driver.get(target_url)
+                
+                print(f"--- Processing student ID: {student_id} ---")
+                time.sleep(2)
+                
+                # 2. Type Student ID into search
+                search_input_xpath = "/html/body/div/div[1]/main/div/div[2]/form/div[2]/div[1]/div[1]/div[1]/input"
+                search_input = WebDriverWait(driver, 10).until(
+                    EC.visibility_of_element_located((By.XPATH, search_input_xpath))
+                )
+                search_input.clear()
+                search_input.send_keys(student_id)
+                print(f"Typed '{student_id}' into the search box.")
+                time.sleep(4)
+                
+                # 3. Find the student row
+                student_row_xpath = '//*[@id="root"]/div[1]/main/div/div[2]/form/div[2]/div[2]/div/table/tbody/tr/td[4]/div/button'
+                student_row = WebDriverWait(driver, 10).until(
+                    EC.visibility_of_element_located((By.XPATH, student_row_xpath))
+                )
+                print(f"Found row for student ID: {student_id}.")
+                
+                # 4. Click the add button in that row
+                checkbox = student_row.find_element(By.XPATH, '//*[@id="root"]/div[1]/main/div/div[2]/form/div[2]/div[2]/div/table/tbody/tr/td[4]/div/button')
+                driver.execute_script("arguments[0].click();", checkbox)
+                print("Clicked the 'Add' button in the row.")
+                time.sleep(0.5)
+                
+                # 5. Click the final 'Add' button
+                final_add_button = WebDriverWait(driver, 10).until(
+                    EC.element_to_be_clickable((By.XPATH, '//*[@id="root"]/div[1]/main/div/div[2]/form/div[3]/button[1]'))
+                )
+                final_add_button.click()
+                print(f"Clicked final 'إضافة' button to add the student.")
+                
+                # 6. Wait for confirmation
+                print("Waiting for add confirmation...")
+                WebDriverWait(driver, 10).until(
+                    EC.staleness_of(final_add_button)
+                )
+                print(f"Successfully added student ID: {student_id}.")
+                time.sleep(4)
 
-    df = pd.read_excel("test_3.xlsx")
-    print("Data loaded from Excel sheet.")
+            except (TimeoutException, NoSuchElementException) as e:
+                print(f"\n--- SKIPPING ID {student_id} ---")
+                print(f"Could not process student. They may be already added or not found.")
+                print(f"(Error: {type(e).__name__})")
+                driver.save_screenshot(f"error_skip_{student_id}.png")
+                continue # This moves to the next student in the 'for' loop
 
-    for index, row in df.iterrows():
-        student_name = row['اسم الطالب']
-        print(f"\n--- Processing student: {student_name} ---")
-        
-        add_student_button = WebDriverWait(driver, 10).until(
-            EC.element_to_be_clickable((By.XPATH, "//button[contains(., 'إضافة طالب')]"))
-        )
-        add_student_button.click()
-        print("Clicked 'إضافة طالب' button.")
-        
-        search_input_xpath = "//div[@label='Search']//input"
-        search_input = WebDriverWait(driver, 10).until(
-            EC.visibility_of_element_located((By.XPATH, search_input_xpath))
-        )
-        search_input.send_keys(student_name)
-        print(f"Typed '{student_name}' into the search box.")
-        time.sleep(2) 
-        
-        student_row_xpath = f"//tr[.//td[contains(text(), '{student_name}')]]"
-        student_row = WebDriverWait(driver, 10).until(
-            EC.visibility_of_element_located((By.XPATH, student_row_xpath))
-        )
-        print("Found student row.")
-        
-        checkbox = student_row.find_element(By.XPATH, ".//input[@type='checkbox']")
-        checkbox.click()
-        print("Checked the student's checkbox.")
-        
-        final_add_button = WebDriverWait(driver, 10).until(
-            EC.element_to_be_clickable((By.XPATH, "//button[text()='إضافة']"))
-        )
-        final_add_button.click()
-        print(f"Clicked final 'إضافة' button to add the student.")
-        
-        time.sleep(2)
+    except Exception as e:
+        print(f"\n--- A CRITICAL ERROR OCCURRED ---")
+        print(f"Error details: {e}")
+        student_id_to_print = student_id if 'student_id' in locals() else 'UNKNOWN'
+        print(f"An error occurred while processing student ID: {student_id_to_print}")
+        driver.save_screenshot("main_error.png")
+        print("Saved screenshot to 'main_error.png'")
 
-except Exception as e:
-    print(f"An error occurred: {e}")
-    driver.save_screenshot("main_error.png")
 
-print("\nScript finished.")
-time.sleep(5)
-driver.quit()
+# --- *** MAIN SCRIPT EXECUTION (This section is modified) *** ---
+if __name__ == "__main__":
+    
+    # --- 2. DEFINE ALL YOUR TASKS HERE ---
+    # Add as many dictionaries to this list as you need.
+    diploma_nursing = "556471" 
+    diploma_law = "541408" 
+    # diploma_nursing = "" 
+    # diploma_nursing = "" 
+    TASKS_TO_RUN = [
+        
+        {
+            "file": "تمريض م 2 ش 1.xlsx",
+            "diploma": diploma_nursing,
+            "class": "525904"
+        },
+        {
+            "file": "تمريض م 2 ش 1.xlsx",
+            "diploma": diploma_nursing,
+            "class": "525986"
+        },
+        {
+            "file": "تمريض م 2 ش 1.xlsx",
+            "diploma": diploma_nursing,
+            "class": "526027"
+        },
+        {
+            "file": "تمريض م 2 ش 2 رجال.xlsx",
+            "diploma": diploma_nursing,
+            "class": "525931"
+        },
+        {
+            "file": "تمريض م 2 ش 2 رجال.xlsx",
+            "diploma": diploma_nursing,
+            "class": "526002"
+        },
+        {
+            "file": "تمريض م 2 ش 2 رجال.xlsx",
+            "diploma": diploma_nursing,
+            "class": "526032"
+        },
+        {
+            "file": "تمريض م 2 ش 3 رجال.xlsx",
+            "diploma": diploma_nursing,
+            "class": "525975"
+        },
+        {
+            "file": "تمريض م 2 ش 3 رجال.xlsx",
+            "diploma": diploma_nursing,
+            "class": "526025"
+        },
+        {
+            "file": "تمريض م 2 ش 3 رجال.xlsx",
+            "diploma": diploma_nursing,
+            "class": "526035"
+        },
+        {
+            "file": "دبلوم قانون م 2 ش 1.xlsx",
+            "diploma": diploma_law,
+            "class": "525999"
+        },
+        {
+            "file": "دبلوم قانون م 2 ش 1.xlsx",
+            "diploma": diploma_law,
+            "class": "526038"
+        },
+        {
+            "file": "دبلوم قانون م 2 ش 1.xlsx",
+            "diploma": diploma_law,
+            "class": "526045"
+        },
+        {
+            "file": "دبلوم قانون م 3 ش 1.xlsx",
+            "diploma": diploma_law,
+            "class": "526078"
+        },
+        {
+            "file": "دبلوم قانون م 3 ش 1.xlsx",
+            "diploma": diploma_law,
+            "class": "526081"
+        },
+        {
+            "file": "دبلوم قانون م 3 ش 1.xlsx",
+            "diploma": diploma_law,
+            "class": "526084"
+        },
+        {
+            "file": "دبلوم قانون م 3 ش 1.xlsx",
+            "diploma": diploma_law,
+            "class": "526085"
+        },
+        {
+            "file": "دبلوم قانون م 4 ش 1.xlsx",
+            "diploma": diploma_law,
+            "class": "526087"
+        },
+        {
+            "file": "دبلوم قانون م 4 ش 1.xlsx",
+            "diploma": diploma_law,
+            "class": "526090"
+        },
+        {
+            "file": "دبلوم قانون م 4 ش 1.xlsx",
+            "diploma": diploma_law,
+            "class": "526091"
+        },
+        {
+            "file": "دبلوم قانون م 5 ش 1.xlsx",
+            "diploma": diploma_law,
+            "class": "526132"
+        },
+        {
+            "file": "دبلوم قانون م 5 ش 1.xlsx",
+            "diploma": diploma_law,
+            "class": "526141"
+        },
+        {
+            "file": "دبلوم قانون م 5 ش 1.xlsx",
+            "diploma": diploma_law,
+            "class": "526144"
+        },
+        {
+            "file": "دبلوم قانون م 5 ش 1.xlsx",
+            "diploma": diploma_law,
+            "class": "526147"
+        },
+        # You can even use the same file for a different class:
+        # {
+        #     "file": "level_1_4-5-1447.xlsx",
+        #     "diploma": "541413",
+        #     "class": "524542" # <-- Different class ID
+        # },
+    ]
+    # -------------------------------------------------
+    
+    driver = None
+    try:
+        # Step 1: Set up the browser ONCE
+        driver = setup_driver()
+        
+        # Step 2: Loop through all tasks and call the function
+        print(f"Found {len(TASKS_TO_RUN)} tasks to run.")
+        for i, task in enumerate(TASKS_TO_RUN):
+            print(f"\n--- STARTING TASK {i+1} OF {len(TASKS_TO_RUN)} ---")
+            print(f"  File: {task['file']}")
+            print(f"  Diploma: {task['diploma']}")
+            print(f"  Class: {task['class']}")
+            print("-----------------------------")
+            
+            add_students_to_class(
+                driver=driver,
+                file_name=task["file"],
+                diploma_id=task["diploma"],
+                class_id=task["class"]
+            )
+            
+            print(f"--- FINISHED TASK {i+1} ---")
+        
+    except Exception as e:
+        print(f"A critical error occurred in the main script: {e}")
+    
+    finally:
+        # Step 3: Ensure the browser closes ONCE at the very end
+        if driver:
+            print("\nAll tasks finished. Closing browser in 5 seconds...")
+            time.sleep(5)
+            driver.quit()
+        else:
+            print("\nScript finished (Driver was not initialized).")
