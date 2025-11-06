@@ -1,2 +1,4 @@
 /student_reports
-.png
+*.png
+*.xlsx
+/files

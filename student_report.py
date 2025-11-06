@@ -13,7 +13,7 @@ import pandas as pd
 import os
 
 # Create a directory for reports if it doesn't exist
-reports_folder = "student_reports"
+reports_folder = "student_reports\تمريض م 1 ش 1 -رجال"
 if not os.path.exists(reports_folder):
     os.makedirs(reports_folder)
     print(f"Created directory: {reports_folder}")
@@ -47,7 +47,7 @@ driver.get(TARGET_URL)
 print("Title:", driver.title)
 
 try:
-    df = pd.read_excel("multiple_diplomas student.xlsx")
+    df = pd.read_excel("تمريض م 1 ش 1 -رجال.xlsx")
     print("Data loaded from Excel sheet.")
     
     for index, row in df.iterrows():
@@ -117,7 +117,7 @@ try:
             # --- END OF THE FIX ---
 
             # --- HANDLE THE NEW TAB ---
-            WebDriverWait(driver, 10).until(EC.number_of_windows_to_be(2))
+            WebDriverWait(driver, 5).until(EC.number_of_windows_to_be(2))
             
             for handle in driver.window_handles:
                 if handle != main_tab:
@@ -126,7 +126,7 @@ try:
             driver.switch_to.window(report_tab)
             print("Switched to the new report tab.")
             
-            time.sleep(5)
+            time.sleep(3)
             print("Report page content is loaded.")
             
             print("Scrolling down the report page...")
