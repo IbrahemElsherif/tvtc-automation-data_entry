@@ -2,3 +2,8 @@
 *.png
 *.xlsx
 /files
+/chrome_automation_profile
+__pycache__/
+*.log
+debug_*.html
+debug_*.txt
