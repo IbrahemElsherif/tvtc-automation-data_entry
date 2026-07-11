@@ -39,21 +39,44 @@ DIPLOMAS: dict[str, Diploma] = {
 }
 
 
+_ALEF_VARIANTS = re.compile(r"[أإآ]")
+_WHITESPACE = re.compile(r"\s+")
+_DIPLOMA_PREFIX = "دبلوم"
+
+
+def _normalize(text: str) -> str:
+    """Fold Arabic spelling variants: unify hamza alef forms (أ/إ/آ → ا) and
+    drop all whitespace, so e.g. ``الادارة المكتبية`` matches ``الإدارة المكتبية``
+    and ``و الخدمات`` matches ``والخدمات``."""
+    return _WHITESPACE.sub("", _ALEF_VARIANTS.sub("ا", text))
+
+
 def resolve_diploma(value: object) -> Diploma | None:
     """Resolve a plan number or Arabic name to a :class:`Diploma`.
 
     Accepts a plan number (``911`` / ``"911"`` / ``"إدارة السلامة (911)"``) or an
-    Arabic name (``"إدارة السلامة"``). Returns ``None`` if unrecognised.
+    Arabic name (``"إدارة السلامة"``), tolerating hamza/whitespace spelling
+    variants and a ``دبلوم`` prefix. Returns ``None`` if unrecognised.
     """
     text = str(value).strip()
     # 1) A known plan number appearing anywhere in the text wins (unambiguous).
     for num in re.findall(r"\d+", text):
         if num in DIPLOMAS:
             return DIPLOMAS[num]
-    # 2) Otherwise match the Arabic program name (longest/most specific first).
+    norm = _normalize(text)
+    if not norm:
+        return None
+    # 2) A registry name contained in the input (specific names listed first).
     for diploma in DIPLOMAS.values():
-        if diploma.name and diploma.name in text:
+        if _normalize(diploma.name) in norm:
             return diploma
+    # 3) The input contained in exactly one registry name — accepts shorthands
+    #    like "إدارة الموارد البشرية" for plan 498; ambiguous shorthands stay None.
+    candidate = norm.removeprefix(_DIPLOMA_PREFIX)
+    if candidate:
+        matches = [d for d in DIPLOMAS.values() if candidate in _normalize(d.name)]
+        if len(matches) == 1:
+            return matches[0]
     return None
 
 

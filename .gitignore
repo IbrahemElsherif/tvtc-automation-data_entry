@@ -26,3 +26,6 @@ __pycache__/
 # --- Editor / junk ---
 .vscode
 tempCodeRunnerFile.py
+
+# --- Live-test student list (real names/IDs) ---
+docs/data.md

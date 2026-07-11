@@ -38,7 +38,31 @@ def test_specific_name_wins_over_substring():
     assert resolved.plan == "368"
 
 
-@pytest.mark.parametrize("value", ["", "unknown", "999999", None, 123])
+@pytest.mark.parametrize(
+    "value, plan",
+    [
+        # Real-world spellings (hamza variants, extra spaces, دبلوم prefix)
+        ("دبلوم إدارة الأعمال", "909"),
+        ("دبلوم  إدارة الموارد البشرية", "498"),  # shorthand for the 498 long name
+        ("دبلوم الادارة المكتبية", "908"),         # الادارة without hamza
+        ("دبلوم الأمن السيبراني", "907"),
+        ("دبلوم إدارة التمريض", "86209"),
+        ("دبلوم إدارة المستشفيات و الخدمات الصحية", "1081"),  # spaced "و"
+        ("دبلوم القانون", "942"),
+    ],
+)
+def test_resolve_spelling_variants(value, plan):
+    resolved = resolve_diploma(value)
+    assert resolved is not None
+    assert resolved.plan == plan
+
+
+def test_ambiguous_shorthand_returns_none():
+    # "الإدارة" alone appears in several names — must not guess.
+    assert resolve_diploma("الإدارة") is None
+
+
+@pytest.mark.parametrize("value", ["", "unknown", "999999", None, 123, "دبلوم"])
 def test_unknown_values_return_none(value):
     assert resolve_diploma(value) is None
 
