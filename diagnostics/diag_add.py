@@ -17,9 +17,9 @@ from selenium.webdriver.common.by import By
 import os
 import sys
 
-# This script lives in diagnostics/; put the project root on sys.path so the
+# This script lives in diagnostics/; put scripts/ on sys.path so the
 # root-level scripts below can be imported.
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 
 import add_student_to_subject as ass  # importing is now side-effect-free
 

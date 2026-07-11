@@ -5,7 +5,10 @@ Guidance for working in this repo. It automates tasks on the TVTC training porta
 
 ## What the scripts do
 
-- **`student_report.py`** — the main script. Reads an Excel of students (columns:
+Batch CLIs live in `scripts/`; run them **from the repo root** (they resolve
+`files/`, `student_reports/` etc. from the working directory).
+
+- **`scripts/student_report.py`** — the main script. Reads an Excel of students (columns:
   a diploma column — `الدبلوم`/`رقم الخطة`/`البرنامج` — plus `اسم الطالب` and
   `هوية الطالب`), opens each student's training record ("السجل التدريبي") on the
   portal, and saves a screenshot (or PDF) under `student_reports/<plan>_<slug>/`
@@ -20,7 +23,7 @@ Guidance for working in this repo. It automates tasks on the TVTC training porta
   Arabic name in the diploma column. Supported: 911 safety, 86209 nursing,
   92198 AI, 368 office-admin-tech, 942 law, 1081 hospital-admin, 908 office-admin,
   909 business-admin, 498 HR-tech, 907 cybersecurity.
-- **`report_review.py`** — the review engine (data model + criteria + Excel
+- **`scripts/report_review.py`** — the review engine (data model + criteria + Excel
   writer). Two data sources feed the same model:
   - `scrape_report_dom(driver)` — reads the live report tab (accurate, no OCR).
     Called by `student_report.py` after each screenshot.
@@ -28,16 +31,21 @@ Guidance for working in this repo. It automates tasks on the TVTC training porta
     `review_backlog.py`.
   Output workbook: `student_reports/review_summary.xlsx` (`summary` sheet = one
   row per student-semester; `details` sheet = one row per subject).
-- **`review_backlog.py`** — re-reviews already-downloaded PNG screenshots via OCR
-  → `review_summary_ocr.xlsx`. Needs Tesseract with the Arabic (`ara`) pack.
-- **`seed_expected_subjects.py`** — regenerates
+- **`scripts/review_backlog.py`** — re-reviews already-downloaded PNG screenshots
+  via OCR → `review_summary_ocr.xlsx`. Needs Tesseract with the Arabic (`ara`) pack.
+- **`scripts/seed_expected_subjects.py`** — regenerates
   `files/criteria/expected_subjects.xlsx` (the expected curriculum per level) from
   `report.pdf`. Run when the curriculum changes.
-- **`add_student_to_subject.py`** / `add_subject.py` — bulk-add students to a
-  class (شعبة). Same Chrome/profile setup as `student_report.py`.
+- **`scripts/add_student_to_subject.py`** / `scripts/add_subject.py` — bulk-add
+  students to a class (شعبة). Same Chrome/profile setup as `student_report.py`.
 - **`diagnostics/diag_*.py`** — throwaway diagnostic scripts for individual page
-  steps. They import the root scripts via a `sys.path` shim, so run them from the
-  project root (e.g. `python diagnostics/diag_row.py`).
+  steps. They import the batch scripts via a `sys.path` shim pointing at
+  `scripts/`, so run them from the project root (e.g. `python diagnostics/diag_row.py`).
+
+`scripts/student_report.py` and `scripts/add_student_to_subject.py` locate
+`chrome_automation_profile/` at the **repo root** (parent of `scripts/`) via
+`__file__`, matching `app/config.py` — keep all three pointing at the same
+folder or the shared login breaks.
 
 ## Chrome profile setup (important)
 
@@ -65,12 +73,12 @@ Run with the `automation` conda env (it has selenium/webdriver-manager/pandas;
 the base Python313 does **not**):
 
 ```
-C:/Users/ebrah/anaconda3/envs/automation/python.exe student_report.py
-python review_backlog.py [levelN]   # OCR-review existing screenshots
-python seed_expected_subjects.py    # rebuild the expected-subjects reference
+C:/Users/ebrah/anaconda3/envs/automation/python.exe scripts/student_report.py
+python scripts/review_backlog.py [levelN]   # OCR-review existing screenshots
+python scripts/seed_expected_subjects.py    # rebuild the expected-subjects reference
 ```
 
-Edit `excel_files_list` / `output_format` in `student_report.py`'s `__main__`.
+Edit `excel_files_list` / `output_format` in `scripts/student_report.py`'s `__main__`.
 Dependencies: `pip install -r requirements.txt` (selenium, webdriver-manager,
 pandas, openpyxl; pytesseract + Pillow only for the OCR backlog path).
 

@@ -75,9 +75,12 @@ CHROME_BINARY_LOCATION = (
     r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 )
 
-# Dedicated automation profile (lives next to this script, outside Chrome's default dir).
+# Dedicated automation profile at the REPO ROOT (parent of scripts/), outside
+# Chrome's default dir — the same folder app/config.py points at, so the CLI
+# and the API share one logged-in profile.
 AUTOMATION_USER_DATA_DIR = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "chrome_automation_profile"
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "chrome_automation_profile",
 )
 
 

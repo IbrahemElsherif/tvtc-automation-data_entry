@@ -25,12 +25,13 @@ selenium/
 │   └── exceptions.py         #   domain errors -> HTTP codes
 ├── run_api.py                # start the API server
 │
-├── student_report.py         # batch CLI: download reports from an Excel list
-├── report_review.py          # optional automated review engine (scores/GPA/status)
-├── review_backlog.py         # OCR-review already-downloaded screenshots
-├── seed_expected_subjects.py # build the expected-subjects reference sheet
-├── add_student_to_subject.py # other portal automations (bulk-add to a class)
-├── add_subject.py            #   "
+├── scripts/                  # batch CLIs (run from the repo root)
+│   ├── student_report.py     #   download reports from an Excel list
+│   ├── report_review.py      #   optional automated review engine (scores/GPA/status)
+│   ├── review_backlog.py     #   OCR-review already-downloaded screenshots
+│   ├── seed_expected_subjects.py  # build the expected-subjects reference sheet
+│   ├── add_student_to_subject.py  # other portal automations (bulk-add to a class)
+│   └── add_subject.py        #   "
 │
 ├── tests/                    # unit/API tests (no browser needed) — run in CI
 ├── diagnostics/              # throwaway dev/debug scripts (diag_*.py)
@@ -116,10 +117,12 @@ browser down, `502` capture failed.
 
 ## Batch CLI
 
-Edit `excel_files_list` in `student_report.py`'s `__main__`, then:
+Edit `excel_files_list` in `scripts/student_report.py`'s `__main__`, then run
+**from the repo root** (the scripts resolve input/output folders from the
+working directory):
 
 ```bash
-C:/Users/ebrah/anaconda3/envs/automation/python.exe student_report.py
+C:/Users/ebrah/anaconda3/envs/automation/python.exe scripts/student_report.py
 ```
 
 Each input Excel needs these columns (diplomas may be mixed in one file):

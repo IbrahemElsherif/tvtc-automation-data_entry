@@ -17,9 +17,9 @@ from selenium.webdriver.support import expected_conditions as EC
 import os
 import sys
 
-# This script lives in diagnostics/; put the project root on sys.path so
+# This script lives in diagnostics/; put scripts/ on sys.path so
 # student_report can be imported.
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 
 import student_report as sr  # importing this launches Chrome and opens TARGET_URL
 

@@ -34,9 +34,11 @@ from selenium.common.exceptions import (
 REAL_USER_DATA_DIR = r"C:\Users\ebrah\AppData\Local\Google\Chrome\User Data"
 PROFILE_NAME = "Profile 12"
 CHROME_BINARY_LOCATION = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
-# Dedicated automation profile next to this script (shared with student_report.py).
+# Dedicated automation profile at the REPO ROOT (parent of scripts/), shared
+# with student_report.py and the API.
 AUTOMATION_USER_DATA_DIR = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "chrome_automation_profile"
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "chrome_automation_profile",
 )
 STUDENT_ID_COLUMN_NAME = "هوية الطالب"
 # ----------------------------------------------------
