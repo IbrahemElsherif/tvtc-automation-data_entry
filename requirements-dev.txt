@@ -1,0 +1,4 @@
+# Development / CI tools (runtime deps live in requirements.txt)
+pytest>=8.0
+httpx>=0.27        # fastapi.testclient transport
+ruff>=0.4

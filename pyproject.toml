@@ -1,0 +1,23 @@
+[tool.pytest.ini_options]
+# Only tests/ holds real tests; root/legacy scripts are Selenium entry points
+# that must never be collected (importing them can launch Chrome).
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+# Lint the maintained surface. Root Selenium scripts and legacy/ predate the
+# tooling and are cleaned up opportunistically, not gated in CI.
+include = ["app/**/*.py", "tests/**/*.py", "run_api.py"]
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "F",   # pyflakes
+    "I",   # import order
+    "B",   # bugbear
+    "UP",  # pyupgrade
+]
+ignore = [
+    "E501",  # long lines: Arabic literals and URLs
+    "B008",  # Depends(...) in argument defaults is idiomatic FastAPI
+]

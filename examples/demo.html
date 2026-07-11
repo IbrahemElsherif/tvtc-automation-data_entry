@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>TVTC Report API — Demo</title>
+  <style>
+    :root { font-family: system-ui, Segoe UI, Arial, sans-serif; }
+    body { max-width: 780px; margin: 2rem auto; padding: 0 1rem; color: #1a1a1a; }
+    h1 { font-size: 1.3rem; }
+    label { display: block; margin: .75rem 0 .25rem; font-weight: 600; font-size: .9rem; }
+    input, select { width: 100%; padding: .5rem; font-size: 1rem; box-sizing: border-box; }
+    .row { display: flex; gap: 1rem; }
+    .row > div { flex: 1; }
+    button { margin-top: 1rem; padding: .6rem 1.2rem; font-size: 1rem; cursor: pointer;
+             background: #167c3f; color: #fff; border: 0; border-radius: 6px; }
+    button:disabled { opacity: .5; cursor: wait; }
+    #status { margin-top: 1rem; padding: .6rem .8rem; border-radius: 6px; display: none; }
+    #status.ok { background: #e7f5ec; color: #12662f; display: block; }
+    #status.err { background: #fdeaea; color: #9b1c1c; display: block; }
+    #status.info { background: #eef2f7; color: #334; display: block; }
+    #report { margin-top: 1rem; }
+    #report img { max-width: 100%; border: 1px solid #ddd; border-radius: 6px; }
+    pre { background: #f6f8fa; padding: .6rem; border-radius: 6px; overflow-x: auto; font-size: .8rem; }
+  </style>
+</head>
+<body>
+  <h1>TVTC Training-Report — API demo</h1>
+  <p style="color:#555; font-size:.9rem;">
+    Talks to <code id="baseLabel"></code>. Start the API first
+    (<code>python run_api.py</code>), then fill the form.
+  </p>
+
+  <form id="form">
+    <div class="row">
+      <div>
+        <label for="student_id">Student ID (هوية الطالب)</label>
+        <input id="student_id" value="1134205390" required />
+      </div>
+      <div>
+        <label for="format">Format</label>
+        <select id="format">
+          <option value="png">png (image)</option>
+          <option value="pdf">pdf</option>
+        </select>
+      </div>
+    </div>
+    <label for="diploma">Diploma (الدبلوم)</label>
+    <select id="diploma"></select>
+    <label for="student_name">Student name (اسم الطالب)</label>
+    <input id="student_name" value="تركي محمد علي عياشي" required />
+    <button type="submit" id="submit">Get report</button>
+  </form>
+
+  <div id="status"></div>
+  <div id="report"></div>
+
+  <script>
+    // Change this if your API runs on another host/port.
+    const API_BASE = "http://127.0.0.1:8000";
+    document.getElementById("baseLabel").textContent = API_BASE;
+
+    const $ = (id) => document.getElementById(id);
+    const setStatus = (cls, msg) => { const s = $("status"); s.className = cls; s.textContent = msg; };
+
+    // Populate the diploma dropdown from GET /diplomas.
+    async function loadDiplomas() {
+      try {
+        const res = await fetch(`${API_BASE}/diplomas`);
+        const list = await res.json();
+        $("diploma").innerHTML = list
+          .map((d) => `<option value="${d.plan_number}">${d.name} (${d.plan_number})</option>`)
+          .join("");
+      } catch (e) {
+        setStatus("err", `Could not reach the API at ${API_BASE}. Is it running? (${e})`);
+      }
+    }
+    loadDiplomas();
+
+    // POST /reports, then display the returned report.
+    $("form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      $("submit").disabled = true;
+      $("report").innerHTML = "";
+      setStatus("info", "Generating report… this drives a real browser, ~10–15s.");
+
+      const payload = {
+        student_id: $("student_id").value.trim(),
+        diploma: $("diploma").value,
+        student_name: $("student_name").value.trim(),
+        output_format: $("format").value,
+      };
+
+      try {
+        const res = await fetch(`${API_BASE}/reports`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+
+        if (!res.ok) {
+          setStatus("err", `Error ${res.status} [${data.error || ""}]: ${data.detail || JSON.stringify(data)}`);
+          return;
+        }
+
+        setStatus("ok", `Done — ${data.diploma_name} (${data.plan_number}), status: ${data.status || "n/a"}.`);
+        const fileUrl = API_BASE + data.download_url;
+        if (data.output_format === "pdf") {
+          $("report").innerHTML = `<iframe src="${fileUrl}" width="100%" height="600"></iframe>`;
+        } else {
+          $("report").innerHTML = `<img src="${fileUrl}" alt="report" />`;
+        }
+      } catch (e) {
+        setStatus("err", `Request failed: ${e}`);
+      } finally {
+        $("submit").disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
