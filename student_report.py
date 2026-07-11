@@ -200,6 +200,63 @@ TARGET_URL = "https://pt-web.tvtc.gov.sa/training/reports/trainee-id-number-filt
 #   "عرض الخطة التدريبية" -> training plan
 TARGET_REPORT_ITEM = "عرض السجل التدريبي"
 
+# All diplomas live at this one institute; every record row carries its name.
+TARGET_INSTITUTE = "معهد السعودي المتخصص العالي للتدريب"
+
+# Download-only mode: capture the report screenshot/PDF and skip the automated
+# review (scores/GPA/status). The review code below is kept but gated on this
+# flag, so re-enabling it later is a one-line change.
+ENABLE_REVIEW = False
+
+# Supported diplomas, keyed by plan number (رقم الخطة). The record row shows the
+# program as "<arabic name> (<plan>)", e.g. "إدارة السلامة (911)", so the plan
+# number is a unique, language-proof way to pick the right row. The Latin slug is
+# only used to name the output folder under student_reports/.
+DIPLOMAS = {
+    "911":   {"name": "إدارة السلامة", "slug": "safety"},
+    "86209": {"name": "إدارة التمريض", "slug": "nursing"},
+    "92198": {"name": "الذكاء الاصطناعي", "slug": "ai"},
+    "368":   {"name": "التقنية الإدارية تخصص الإدارة المكتبية", "slug": "office_admin_tech"},
+    "942":   {"name": "القانون", "slug": "law"},
+    "1081":  {"name": "إدارة المستشفيات والخدمات الصحية", "slug": "hospital_admin"},
+    "908":   {"name": "الإدارة المكتبية", "slug": "office_admin"},
+    "909":   {"name": "إدارة الأعمال", "slug": "business_admin"},
+    "498":   {"name": "التقنية الإدارية تخصص إدارة الموارد البشرية", "slug": "hr_tech"},
+    "907":   {"name": "الأمن السيبراني", "slug": "cybersecurity"},
+}
+
+# Possible header names for the diploma column in the input Excel.
+DIPLOMA_COLUMN_CANDIDATES = ["الدبلوم", "رقم الخطة", "البرنامج", "diploma", "plan", "الدبلوم/رقم الخطة"]
+
+
+def resolve_diploma(value):
+    """Turn a diploma cell value into a (plan_number, info) pair.
+
+    The cell may hold the plan number directly ("911", or "إدارة السلامة (911)")
+    or just the Arabic name ("إدارة السلامة"). We first look for a plan number in
+    the text; failing that, we match the text against the known diploma names.
+    Returns (plan_number, {"name","slug"}) or (None, None) if unrecognised.
+    """
+    text = str(value).strip()
+    # 1) A plan number appearing anywhere in the cell wins (unambiguous).
+    for num in re.findall(r"\d+", text):
+        if num in DIPLOMAS:
+            return num, DIPLOMAS[num]
+    # 2) Otherwise try to match the Arabic program name.
+    for num, info in DIPLOMAS.items():
+        if info["name"] and info["name"] in text:
+            return num, info
+    return None, None
+
+
+def find_diploma_column(df):
+    """Return the name of the diploma column in df, or None if absent."""
+    for cand in DIPLOMA_COLUMN_CANDIDATES:
+        if cand in df.columns:
+            return cand
+    return None
+
+
 driver.get(TARGET_URL)
 print("Title:", driver.title)
 
@@ -247,43 +304,53 @@ def process_student_reports(excel_files, output_format="screenshot"):
         excel_files (list): List of Excel file paths to process
         output_format (str): Either "screenshot" or "pdf"
     """
-    # Accumulate the automated-review rows across all Excel files, then write one
-    # workbook at the end (see report_review.write_summary).
+    # Review rows are only collected when ENABLE_REVIEW is on (download-only skips it).
     review_summary_rows, review_detail_rows = [], []
-    expected_subjects = rr.load_expected_subjects()
+    expected_subjects = rr.load_expected_subjects() if ENABLE_REVIEW else None
+    os.makedirs("student_reports", exist_ok=True)
 
     for excel_file in excel_files:
-        # Extract folder name from the Excel file name
-        # e.g., "files\safety_diploma\level5.xlsx" -> "level5"
-        folder_name = os.path.splitext(os.path.basename(excel_file))[0]
-        # The level number drives the expected-subjects check (e.g. "level1" -> 1).
-        level_match = re.search(r"(\d+)", folder_name)
-        level = int(level_match.group(1)) if level_match else None
-
-        # Create a directory for reports if it doesn't exist
-        REPORTS_FOLDER = f"student_reports\\{folder_name}"
-        if not os.path.exists(REPORTS_FOLDER):
-            os.makedirs(REPORTS_FOLDER)
-            print(f"\nCreated directory: {REPORTS_FOLDER}")
+        level = None  # per-row level isn't tracked in download mode
 
         print(f"\n{'='*60}")
         print(f"Processing Excel file: {excel_file}")
         print(f"Output format: {output_format}")
-        print(f"Reports will be saved to: {REPORTS_FOLDER}")
         print(f"{'='*60}\n")
 
         try:
             df = pd.read_excel(excel_file)
             print("Data loaded from Excel sheet.")
 
+            # The diploma column tells us which record row to open per student.
+            diploma_col = find_diploma_column(df)
+            if diploma_col:
+                print(f"Using diploma column: '{diploma_col}'")
+            else:
+                print("WARNING: no diploma column found "
+                      f"(looked for {DIPLOMA_COLUMN_CANDIDATES}); rows will be skipped.")
+
             for _, row in df.iterrows():
+                student_name = student_id = None
+                reports_folder = "student_reports"
                 try:
                     main_tab = driver.current_window_handle
 
                     student_name = row["اسم الطالب"]
                     student_id = str(int(row["هوية الطالب"]))
 
-                    print(f"\nProcessing student: {student_name} with ID: {student_id}")
+                    # --- Which diploma does this student belong to? ---
+                    diploma_value = row[diploma_col] if diploma_col else None
+                    plan, info = resolve_diploma(diploma_value)
+                    if not plan:
+                        print(f"\nSkipping {student_name} ({student_id}): "
+                              f"unrecognised diploma '{diploma_value}'.")
+                        continue
+
+                    reports_folder = os.path.join("student_reports", f"{plan}_{info['slug']}")
+                    os.makedirs(reports_folder, exist_ok=True)
+
+                    print(f"\nProcessing student: {student_name} | ID: {student_id} "
+                          f"| Diploma: {info['name']} ({plan})")
 
                     id_input_field = WebDriverWait(driver, 15).until(
                         EC.presence_of_element_located((By.XPATH, "//input[@name='id_number']"))
@@ -299,23 +366,17 @@ def process_student_reports(excel_files, output_format="screenshot"):
                     confirm_button.click()
                     print(f"Entered ID and clicked 'موافق' for {student_name}.")
 
-                    target_institute = "معهد السعودي المتخصص العالي للتدريب"
-                    target_program = "إدارة السلامة"
-                    target_type = "دبلوم"
-
-                    print(
-                        f"Searching for row with Institute: '{target_institute}' AND Program: '{target_program}'..."
-                    )
-
+                    # Match the record row by institute + plan number. The program
+                    # cell reads "<name> (<plan>)", e.g. "إدارة السلامة (911)", so the
+                    # plan number in parentheses uniquely identifies the diploma row.
                     correct_row_xpath = (
-                        f"//tr[.//td[contains(text(), '{target_institute}')] and "
-                        f".//td[contains(text(), '{target_program}')] and "
-                        f".//td[contains(text(), '{target_type}')]]"
+                        f"//tr[.//td[contains(text(), '{TARGET_INSTITUTE}')] and "
+                        f".//td[contains(text(), '({plan})')]]"
                     )
                     correct_row_element = WebDriverWait(driver, 15).until(
                         EC.visibility_of_element_located((By.XPATH, correct_row_xpath))
                     )
-                    print(f"Found the correct row for {student_name}.")
+                    print(f"Found the record row for diploma {plan}.")
 
                     # --- Open the row's actions menu and pick the report ---
                     # The actions trigger is a Radix dropdown button (the three dots)
@@ -374,7 +435,7 @@ def process_student_reports(excel_files, output_format="screenshot"):
                         # Generate PDF
                         print("Generating PDF...")
                         report_name = os.path.join(
-                            REPORTS_FOLDER, f"{student_name}_{student_id}_report.pdf"
+                            reports_folder, f"{student_name}_{student_id}_report.pdf"
                         )
 
                         # PDF Print Options
@@ -398,27 +459,27 @@ def process_student_reports(excel_files, output_format="screenshot"):
                     else:
                         # Default: Save as screenshot
                         report_name = os.path.join(
-                            REPORTS_FOLDER, f"{student_name}_{student_id}_report.png"
+                            reports_folder, f"{student_name}_{student_id}_report.png"
                         )
                         driver.save_screenshot(report_name)
                         print(f"Saved report screenshot as {report_name}")
 
-                    # --- Automated review: extract the report data from the live
-                    # page (accurate, no OCR) and check it against the criteria. ---
-                    try:
-                        report_data = rr.scrape_report_dom(
-                            driver, student_id=student_id, name=student_name
-                        )
-                        flags = rr.evaluate_report(report_data, level, expected_subjects)
-                        s_rows, d_rows = rr.build_rows(report_data, level, flags)
-                        review_summary_rows.extend(s_rows)
-                        review_detail_rows.extend(d_rows)
-                        if flags:
-                            print("  Review flags: " + " | ".join(f.message for f in flags))
-                        else:
-                            print("  Review: OK (no flags).")
-                    except Exception as review_err:  # pylint: disable=broad-except
-                        print(f"  Warning: review extraction failed: {review_err}")
+                    # --- Optional automated review (skipped in download-only mode) ---
+                    if ENABLE_REVIEW:
+                        try:
+                            report_data = rr.scrape_report_dom(
+                                driver, student_id=student_id, name=student_name
+                            )
+                            flags = rr.evaluate_report(report_data, level, expected_subjects)
+                            s_rows, d_rows = rr.build_rows(report_data, level, flags)
+                            review_summary_rows.extend(s_rows)
+                            review_detail_rows.extend(d_rows)
+                            if flags:
+                                print("  Review flags: " + " | ".join(f.message for f in flags))
+                            else:
+                                print("  Review: OK (no flags).")
+                        except Exception as review_err:  # pylint: disable=broad-except
+                            print(f"  Warning: review extraction failed: {review_err}")
 
                     driver.close()
 
@@ -429,45 +490,48 @@ def process_student_reports(excel_files, output_format="screenshot"):
                     driver.get(TARGET_URL)
 
                 except (NoSuchElementException, TimeoutException) as e:
+                    label = f"{student_name}_{student_id}" if student_id else "unknown"
                     print(f"Could not process report for {student_name}. Error: {e}")
+                    # If we got stuck on the report tab, return to the search tab.
+                    try:
+                        if driver.current_window_handle != main_tab:
+                            driver.close()
+                            driver.switch_to.window(main_tab)
+                    except Exception:  # pylint: disable=broad-except
+                        pass
                     driver.save_screenshot(
-                        os.path.join(REPORTS_FOLDER, f"ERROR_{student_name}_{student_id}.png")
+                        os.path.join(reports_folder, f"ERROR_{label}.png")
                     )
-                    # Flag the student in the review summary so a "not registered"
-                    # case (no إدارة السلامة record) is visible, not silently skipped.
-                    s_rows, d_rows = rr.build_error_row(
-                        student_id, student_name, level, source="dom"
-                    )
-                    review_summary_rows.extend(s_rows)
-                    review_detail_rows.extend(d_rows)
-                    print("  Review: flagged as not registered / no training record.")
+                    # Record the "not registered / no matching diploma" case if reviewing.
+                    if ENABLE_REVIEW:
+                        s_rows, d_rows = rr.build_error_row(
+                            student_id, student_name, level, source="dom"
+                        )
+                        review_summary_rows.extend(s_rows)
+                        review_detail_rows.extend(d_rows)
+                    print("  Flagged: not registered / no matching diploma record.")
                     print("Refreshing page to continue with the next student...")
                     driver.get(TARGET_URL)
 
         except (NoSuchElementException, TimeoutException) as e:
             print(f"A critical error occurred while processing {excel_file}: {e}")
-            driver.save_screenshot(os.path.join(REPORTS_FOLDER, "main_error.png"))
+            driver.save_screenshot(os.path.join("student_reports", "main_error.png"))
 
-    # --- Write the combined automated-review workbook for this run ---
-    if review_summary_rows or review_detail_rows:
+    # --- Write the review workbook (only when the review actually ran) ---
+    if ENABLE_REVIEW and (review_summary_rows or review_detail_rows):
         rr.write_summary(review_summary_rows, review_detail_rows)
-    else:
-        print("\nNo review rows collected (nothing to summarise).")
 
 
 # --- Main Execution ---
 if __name__ == "__main__":
-    # List of Excel files to process
+    # List of Excel files to process. Each file must have these columns:
+    #   الدبلوم (or رقم الخطة / البرنامج) -> diploma: plan number or name (see DIPLOMAS)
+    #   اسم الطالب                        -> student name
+    #   هوية الطالب                       -> student national ID
+    # Different diplomas may be mixed in the same file; reports are saved under
+    # student_reports/<plan>_<slug>/ (e.g. student_reports/911_safety/).
     excel_files_list = [
-        # r"test.xlsx",
-        r"files\safety_diploma\level1.xlsx",
-        r"files\safety_diploma\level2.xlsx",
-        r"files\safety_diploma\level3.xlsx",
-        r"files\safety_diploma\level4.xlsx",
-        r"files\safety_diploma\level5.xlsx",
-        r"files\safety_diploma\level6.xlsx",
-        r"files\safety_diploma\level7.xlsx",
-        r"files\safety_diploma\level8.xlsx",
+        r"files\students.xlsx",
     ]
 
     # Choose output format: "screenshot" or "pdf"

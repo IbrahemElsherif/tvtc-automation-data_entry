@@ -1,9 +1,28 @@
+# --- Student data / captured reports (NEVER commit) ---
 /student_reports
+/files
 *.png
 *.xlsx
-/files
+*.pdf
+
+# --- Local Chrome automation profile (contains the logged-in gov session) ---
 /chrome_automation_profile
-__pycache__/
+
+# --- Secrets / local config ---
+.env
+
+# --- Debug artifacts & logs ---
+/logs
 *.log
 debug_*.html
 debug_*.txt
+
+# --- Python / tooling caches ---
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# --- Editor / junk ---
+.vscode
+tempCodeRunnerFile.py
