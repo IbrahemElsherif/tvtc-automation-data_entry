@@ -7,7 +7,10 @@ It uses Selenium WebDriver to navigate the web interface, input student data, an
 # pylint: disable=import-error
 import os
 import re
+import glob
+import json
 import time
+import argparse
 import subprocess
 import base64
 import shutil
@@ -231,13 +234,29 @@ DIPLOMAS = {
 # Possible header names for the diploma column in the input Excel.
 DIPLOMA_COLUMN_CANDIDATES = ["الدبلوم", "رقم الخطة", "البرنامج", "diploma", "plan", "الدبلوم/رقم الخطة"]
 
+_ALEF_VARIANTS = re.compile(r"[أإآ]")
+_WHITESPACE = re.compile(r"\s+")
+_DIPLOMA_PREFIX = "دبلوم"
+
+
+def _normalize_diploma_text(text):
+    """Fold Arabic spelling variants: unify hamza alef forms (أ/إ/آ -> ا) and
+    drop all whitespace, so e.g. "الادارة المكتبية" matches "الإدارة المكتبية"
+    and "و الخدمات" matches "والخدمات". Mirrors app/diplomas.py's _normalize()
+    -- ported here rather than imported, since scripts/ and app/ are separate
+    surfaces (see CLAUDE.md), but the two DIPLOMAS registries should stay in
+    sync if either changes.
+    """
+    return _WHITESPACE.sub("", _ALEF_VARIANTS.sub("ا", text))
+
 
 def resolve_diploma(value):
     """Turn a diploma cell value into a (plan_number, info) pair.
 
     The cell may hold the plan number directly ("911", or "إدارة السلامة (911)")
-    or just the Arabic name ("إدارة السلامة"). We first look for a plan number in
-    the text; failing that, we match the text against the known diploma names.
+    or an Arabic name -- tolerating hamza/whitespace spelling variants and a
+    "دبلوم" prefix (the TLI branch API's diplomName values, e.g. "دبلوم الادارة
+    المكتبية" without a hamza, previously failed to resolve at all).
     Returns (plan_number, {"name","slug"}) or (None, None) if unrecognised.
     """
     text = str(value).strip()
@@ -245,10 +264,29 @@ def resolve_diploma(value):
     for num in re.findall(r"\d+", text):
         if num in DIPLOMAS:
             return num, DIPLOMAS[num]
-    # 2) Otherwise try to match the Arabic program name.
+    norm = _normalize_diploma_text(text)
+    if not norm:
+        return None, None
+    # 2) A registry name contained in the input (specific names are listed
+    #    first in DIPLOMAS, so e.g. 368's longer name is tried before 908's
+    #    shorter one -- though the direction of containment here means the
+    #    *shorter* name naturally wins when both would otherwise match).
     for num, info in DIPLOMAS.items():
-        if info["name"] and info["name"] in text:
+        if info["name"] and _normalize_diploma_text(info["name"]) in norm:
             return num, info
+    # 3) The input contained in exactly one registry name -- accepts
+    #    shorthands like "إدارة الموارد البشرية" for plan 498; ambiguous
+    #    shorthands (matching more than one registry name) stay unresolved.
+    candidate = norm
+    if candidate.startswith(_DIPLOMA_PREFIX):
+        candidate = candidate[len(_DIPLOMA_PREFIX):]
+    if candidate:
+        matches = [
+            (num, info) for num, info in DIPLOMAS.items()
+            if candidate in _normalize_diploma_text(info["name"])
+        ]
+        if len(matches) == 1:
+            return matches[0]
     return None, None
 
 
@@ -257,6 +295,50 @@ def find_diploma_column(df):
     for cand in DIPLOMA_COLUMN_CANDIDATES:
         if cand in df.columns:
             return cand
+    return None
+
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# Where process_branch_reports() reads its input from: the branch Excel files
+# (and branches.json) produced by the TLI-branch diagnostic scripts.
+DATA_ROOT = os.path.join(REPO_ROOT, "data")
+
+# Where process_branch_reports() writes to: students_reports/<branch>/<diploma>/
+# <level>/ -- deliberately separate from both DATA_ROOT (input) and the flat
+# student_reports/ used by process_student_reports(), so the two flows never
+# collide on the same folder.
+OUTPUT_ROOT = os.path.join(REPO_ROOT, "students_reports")
+
+_ILLEGAL_FOLDER_CHARS = re.compile(r'[\\/:*?"<>|]')
+
+
+def sanitize_folder_name(name):
+    """Strip characters Windows won't allow in a folder/file name."""
+    return _ILLEGAL_FOLDER_CHARS.sub("_", str(name)).strip()
+
+
+def load_branches():
+    """Load data/branches.json (list of branch dicts: code/name/guid/...).
+
+    Returns [] if the file doesn't exist yet (run the TLI-branch diagnostic
+    scripts first to produce it).
+    """
+    path = os.path.join(DATA_ROOT, "branches.json")
+    if not os.path.exists(path):
+        return []
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def resolve_branch_name(value):
+    """Turn a --branch CLI value (a GUID or an exact branch name) into the
+    branch's name, which is what the *_students.xlsx filenames are keyed on.
+    Returns None if it matches neither a known GUID nor a known name.
+    """
+    for branch in load_branches():
+        if branch.get("guid") == value or branch.get("name") == value:
+            return branch["name"]
     return None
 
 
@@ -297,6 +379,135 @@ def ensure_logged_in():
 
 # Make sure we're authenticated before doing any work.
 ensure_logged_in()
+
+
+def capture_report(student_name, student_id, plan, info, reports_folder, output_format, main_tab):
+    """Drive one student's report page to completion and save it into reports_folder.
+
+    Shared by process_student_reports() (flat student_reports/<plan>_<slug>/ layout)
+    and process_branch_reports() (nested data/<branch>/<diploma>/<level>/ layout) --
+    the two differ only in how reports_folder is computed and where students come
+    from, not in how the report itself is captured. Raises NoSuchElementException /
+    TimeoutException on failure; the caller is responsible for catching those and
+    doing its own error-screenshot handling.
+    """
+    id_input_field = WebDriverWait(driver, 15).until(
+        EC.presence_of_element_located((By.XPATH, "//input[@name='id_number']"))
+    )
+    id_input_field.clear()
+    id_input_field.send_keys(student_id)
+
+    confirm_button = WebDriverWait(driver, 10).until(
+        EC.element_to_be_clickable(
+            (By.XPATH, "//button[contains(text(), 'موافق')]")
+        )
+    )
+    confirm_button.click()
+    print(f"Entered ID and clicked 'موافق' for {student_name}.")
+
+    # Match the record row by institute + plan number. The program
+    # cell reads "<name> (<plan>)", e.g. "إدارة السلامة (911)", so the
+    # plan number in parentheses uniquely identifies the diploma row.
+    correct_row_xpath = (
+        f"//tr[.//td[contains(text(), '{TARGET_INSTITUTE}')] and "
+        f".//td[contains(text(), '({plan})')]]"
+    )
+    correct_row_element = WebDriverWait(driver, 15).until(
+        EC.visibility_of_element_located((By.XPATH, correct_row_xpath))
+    )
+    print(f"Found the record row for diploma {plan}.")
+
+    # --- Open the row's actions menu and pick the report ---
+    # The actions trigger is a Radix dropdown button (the three dots)
+    # in the last cell: <button aria-haspopup="menu" aria-label="الإجراءات">.
+    # The table scrolls horizontally, so scroll the button into view
+    # (inline: 'center') before clicking. The menu items are
+    # <div role="menuitem">, rendered in a portal at the end of <body>.
+    actions_btn = correct_row_element.find_element(
+        By.XPATH, ".//button[@aria-haspopup='menu']"
+    )
+    driver.execute_script(
+        "arguments[0].scrollIntoView({block: 'center', inline: 'center'});",
+        actions_btn,
+    )
+    try:
+        actions_btn.click()
+    except ElementClickInterceptedException:
+        driver.execute_script("arguments[0].click();", actions_btn)
+    print("Opened the actions menu.")
+
+    report_item_xpath = (
+        f"//*[@role='menuitem'][contains(., '{TARGET_REPORT_ITEM}')]"
+    )
+    report_item = WebDriverWait(driver, 10).until(
+        EC.element_to_be_clickable((By.XPATH, report_item_xpath))
+    )
+    report_item.click()
+    print(f"Clicked '{TARGET_REPORT_ITEM}'.")
+
+    # --- HANDLE THE NEW TAB ---
+    WebDriverWait(driver, 5).until(EC.number_of_windows_to_be(2))
+
+    for handle in driver.window_handles:
+        if handle != main_tab:
+            report_tab = handle
+            break
+    driver.switch_to.window(report_tab)
+    print("Switched to the new report tab.")
+
+    time.sleep(3)
+    print("Report page content is loaded.")
+
+    print("Scrolling down the report page...")
+    driver.execute_script("window.scrollTo(0, document.body.scrollHeight);")
+    time.sleep(1)
+
+    # --- SAVE REPORT (Screenshot or PDF) ---
+    if output_format == "pdf":
+        # Prepare for PDF generation
+        try:
+            driver.execute_cdp_cmd("Emulation.setEmulatedMedia", {"media": "print"})
+            print("Emulating print media type (Print CSS applied).")
+        except Exception as e:
+            print(f"Warning: Could not set emulation media: {e}")
+
+        # Generate PDF
+        print("Generating PDF...")
+        report_name = os.path.join(
+            reports_folder, f"{student_name}_{student_id}_report.pdf"
+        )
+
+        # PDF Print Options
+        print_options = {
+            "landscape": False,
+            "displayHeaderFooter": False,
+            "printBackground": True,
+            "preferCSSPageSize": True,
+            "paperWidth": 8.27,  # A4 width in inches
+            "paperHeight": 11.69,  # A4 height in inches
+        }
+
+        # Execute the Chrome DevTools command to generate PDF
+        result = driver.execute_cdp_cmd("Page.printToPDF", print_options)
+
+        # Write the result to a file
+        with open(report_name, "wb") as file:
+            file.write(base64.b64decode(result["data"]))
+
+        print(f"Saved report PDF as {report_name}")
+    else:
+        # Default: Save as screenshot
+        report_name = os.path.join(
+            reports_folder, f"{student_name}_{student_id}_report.png"
+        )
+        driver.save_screenshot(report_name)
+        print(f"Saved report screenshot as {report_name}")
+
+    # NOTE: the caller is responsible for closing the report tab, switching back
+    # to main_tab, and navigating back to TARGET_URL -- deliberately left out of
+    # this helper so ENABLE_REVIEW's DOM scrape (which needs the report tab still
+    # open) can run in between, if the caller wants it.
+    return report_name
 
 
 def process_student_reports(excel_files, output_format="screenshot"):
@@ -355,117 +566,10 @@ def process_student_reports(excel_files, output_format="screenshot"):
                     print(f"\nProcessing student: {student_name} | ID: {student_id} "
                           f"| Diploma: {info['name']} ({plan})")
 
-                    id_input_field = WebDriverWait(driver, 15).until(
-                        EC.presence_of_element_located((By.XPATH, "//input[@name='id_number']"))
+                    capture_report(
+                        student_name, student_id, plan, info,
+                        reports_folder, output_format, main_tab,
                     )
-                    id_input_field.clear()
-                    id_input_field.send_keys(student_id)
-
-                    confirm_button = WebDriverWait(driver, 10).until(
-                        EC.element_to_be_clickable(
-                            (By.XPATH, "//button[contains(text(), 'موافق')]")
-                        )
-                    )
-                    confirm_button.click()
-                    print(f"Entered ID and clicked 'موافق' for {student_name}.")
-
-                    # Match the record row by institute + plan number. The program
-                    # cell reads "<name> (<plan>)", e.g. "إدارة السلامة (911)", so the
-                    # plan number in parentheses uniquely identifies the diploma row.
-                    correct_row_xpath = (
-                        f"//tr[.//td[contains(text(), '{TARGET_INSTITUTE}')] and "
-                        f".//td[contains(text(), '({plan})')]]"
-                    )
-                    correct_row_element = WebDriverWait(driver, 15).until(
-                        EC.visibility_of_element_located((By.XPATH, correct_row_xpath))
-                    )
-                    print(f"Found the record row for diploma {plan}.")
-
-                    # --- Open the row's actions menu and pick the report ---
-                    # The actions trigger is a Radix dropdown button (the three dots)
-                    # in the last cell: <button aria-haspopup="menu" aria-label="الإجراءات">.
-                    # The table scrolls horizontally, so scroll the button into view
-                    # (inline: 'center') before clicking. The menu items are
-                    # <div role="menuitem">, rendered in a portal at the end of <body>.
-                    actions_btn = correct_row_element.find_element(
-                        By.XPATH, ".//button[@aria-haspopup='menu']"
-                    )
-                    driver.execute_script(
-                        "arguments[0].scrollIntoView({block: 'center', inline: 'center'});",
-                        actions_btn,
-                    )
-                    try:
-                        actions_btn.click()
-                    except ElementClickInterceptedException:
-                        driver.execute_script("arguments[0].click();", actions_btn)
-                    print("Opened the actions menu.")
-
-                    report_item_xpath = (
-                        f"//*[@role='menuitem'][contains(., '{TARGET_REPORT_ITEM}')]"
-                    )
-                    report_item = WebDriverWait(driver, 10).until(
-                        EC.element_to_be_clickable((By.XPATH, report_item_xpath))
-                    )
-                    report_item.click()
-                    print(f"Clicked '{TARGET_REPORT_ITEM}'.")
-
-                    # --- HANDLE THE NEW TAB ---
-                    WebDriverWait(driver, 5).until(EC.number_of_windows_to_be(2))
-
-                    for handle in driver.window_handles:
-                        if handle != main_tab:
-                            report_tab = handle
-                            break
-                    driver.switch_to.window(report_tab)
-                    print("Switched to the new report tab.")
-
-                    time.sleep(3)
-                    print("Report page content is loaded.")
-
-                    print("Scrolling down the report page...")
-                    driver.execute_script("window.scrollTo(0, document.body.scrollHeight);")
-                    time.sleep(1)
-
-                    # --- SAVE REPORT (Screenshot or PDF) ---
-                    if output_format == "pdf":
-                        # Prepare for PDF generation
-                        try:
-                            driver.execute_cdp_cmd("Emulation.setEmulatedMedia", {"media": "print"})
-                            print("Emulating print media type (Print CSS applied).")
-                        except Exception as e:
-                            print(f"Warning: Could not set emulation media: {e}")
-
-                        # Generate PDF
-                        print("Generating PDF...")
-                        report_name = os.path.join(
-                            reports_folder, f"{student_name}_{student_id}_report.pdf"
-                        )
-
-                        # PDF Print Options
-                        print_options = {
-                            "landscape": False,
-                            "displayHeaderFooter": False,
-                            "printBackground": True,
-                            "preferCSSPageSize": True,
-                            "paperWidth": 8.27,  # A4 width in inches
-                            "paperHeight": 11.69,  # A4 height in inches
-                        }
-
-                        # Execute the Chrome DevTools command to generate PDF
-                        result = driver.execute_cdp_cmd("Page.printToPDF", print_options)
-
-                        # Write the result to a file
-                        with open(report_name, "wb") as file:
-                            file.write(base64.b64decode(result["data"]))
-
-                        print(f"Saved report PDF as {report_name}")
-                    else:
-                        # Default: Save as screenshot
-                        report_name = os.path.join(
-                            reports_folder, f"{student_name}_{student_id}_report.png"
-                        )
-                        driver.save_screenshot(report_name)
-                        print(f"Saved report screenshot as {report_name}")
 
                     # --- Optional automated review (skipped in download-only mode) ---
                     if ENABLE_REVIEW:
@@ -525,22 +629,220 @@ def process_student_reports(excel_files, output_format="screenshot"):
         rr.write_summary(review_summary_rows, review_detail_rows)
 
 
+# Columns expected in the branch Excel files (produced by the TLI-branch
+# diagnostic scripts under diagnostics/), matching the TLI API's own JSON keys.
+BRANCH_EXCEL_COLUMNS = {
+    "name": "studentName",
+    "id": "nationalId",
+    "diploma": "diplomName",
+    "level": "levelName",
+    "branch": "branch",
+}
+
+
+def process_branch_reports(excel_files=None, output_format="screenshot",
+                            branch=None, student_id=None):
+    """
+    Like process_student_reports(), but sourced from the branch Excel files
+    under DATA_ROOT (data/) -- studentName/nationalId/diplomName/levelName/
+    branch columns -- and saved into a nested OUTPUT_ROOT/<branch>/<diploma>/
+    <level>/ layout (students_reports/, not the flat student_reports/<plan>_
+    <slug>/ used by process_student_reports()).
+
+    Skips any student whose report file already exists on disk -- collecting a
+    report is slow (drives the real site per student), so re-runs only need to
+    pick up where a previous run left off, using DATA_ROOT (source) and
+    OUTPUT_ROOT (already-collected reports) to figure out what's left to do.
+
+    Args:
+        excel_files (list[str] | None): Branch Excel files to process. Defaults
+            to every "*_students.xlsx" file found directly under DATA_ROOT,
+            or just one file if `branch` is given.
+        output_format (str): Either "screenshot" or "pdf".
+        branch (str | None): A branch GUID or exact branch name (see
+            data/branches.json) to restrict processing to that one branch.
+        student_id (str | None): A national ID to restrict processing to that
+            one student (searched for within whichever branch file(s) apply).
+    """
+    if excel_files is None:
+        if branch:
+            branch_name = resolve_branch_name(branch)
+            if not branch_name:
+                print(f"Could not resolve branch '{branch}' to a known GUID or name "
+                      f"in data/branches.json.")
+                return
+            excel_files = [os.path.join(DATA_ROOT, f"{branch_name}_students.xlsx")]
+            if not os.path.exists(excel_files[0]):
+                print(f"No students Excel found for branch '{branch_name}' "
+                      f"at {excel_files[0]}.")
+                return
+        else:
+            excel_files = sorted(glob.glob(os.path.join(DATA_ROOT, "*_students.xlsx")))
+        if not excel_files:
+            print(f"No '*_students.xlsx' files found under {DATA_ROOT}.")
+            return
+
+    os.makedirs(OUTPUT_ROOT, exist_ok=True)
+    report_ext = "pdf" if output_format == "pdf" else "png"
+
+    for excel_file in excel_files:
+        print(f"\n{'='*60}")
+        print(f"Processing branch Excel file: {excel_file}")
+        print(f"Output format: {output_format}")
+        print(f"{'='*60}\n")
+
+        try:
+            df = pd.read_excel(excel_file)
+            print("Data loaded from Excel sheet.")
+
+            missing = [c for c in BRANCH_EXCEL_COLUMNS.values() if c not in df.columns]
+            if missing:
+                print(f"WARNING: {excel_file} is missing columns {missing}; skipping file.")
+                continue
+
+            if student_id:
+                id_col = BRANCH_EXCEL_COLUMNS["id"]
+                df = df[df[id_col].astype(str).str.strip() == str(student_id).strip()]
+                if df.empty:
+                    print(f"  (student {student_id} not found in this file, skipping)")
+                    continue
+
+            for _, row in df.iterrows():
+                student_name = student_id_val = None
+                reports_folder = OUTPUT_ROOT
+                try:
+                    main_tab = driver.current_window_handle
+
+                    student_name = row[BRANCH_EXCEL_COLUMNS["name"]]
+                    student_id_val = str(row[BRANCH_EXCEL_COLUMNS["id"]]).strip()
+                    branch_value = row[BRANCH_EXCEL_COLUMNS["branch"]]
+                    level_value = row[BRANCH_EXCEL_COLUMNS["level"]]
+                    diploma_value = row[BRANCH_EXCEL_COLUMNS["diploma"]]
+
+                    # --- Which diploma does this student belong to? ---
+                    # Still need to resolve to a plan number (رقم الخطة) -- the
+                    # actual TVTC record row is matched on that, same as
+                    # process_student_reports() -- the branch/diploma/level
+                    # folder naming below is separate from this lookup.
+                    plan, info = resolve_diploma(diploma_value)
+                    if not plan:
+                        print(f"\nSkipping {student_name} ({student_id_val}): "
+                              f"unrecognised diploma '{diploma_value}'.")
+                        continue
+
+                    reports_folder = os.path.join(
+                        OUTPUT_ROOT,
+                        sanitize_folder_name(branch_value),
+                        sanitize_folder_name(info["name"]),
+                        sanitize_folder_name(level_value),
+                    )
+
+                    # --- Skip if this report was already collected on a previous run ---
+                    expected_path = os.path.join(
+                        reports_folder,
+                        f"{student_name}_{student_id_val}_report.{report_ext}",
+                    )
+                    if os.path.exists(expected_path):
+                        print(f"Already collected: {student_name} ({student_id_val}) "
+                              f"-> {expected_path}; skipping.")
+                        continue
+
+                    os.makedirs(reports_folder, exist_ok=True)
+
+                    print(f"\nProcessing student: {student_name} | ID: {student_id_val} "
+                          f"| Branch: {branch_value} | Diploma: {info['name']} ({plan}) "
+                          f"| Level: {level_value}")
+
+                    capture_report(
+                        student_name, student_id_val, plan, info,
+                        reports_folder, output_format, main_tab,
+                    )
+
+                    driver.close()
+                    driver.switch_to.window(main_tab)
+                    print("Closed report tab and switched back to the main page.")
+
+                    print("Returning to search page for the next student...")
+                    driver.get(TARGET_URL)
+
+                except (NoSuchElementException, TimeoutException) as e:
+                    label = f"{student_name}_{student_id_val}" if student_id_val else "unknown"
+                    print(f"Could not process report for {student_name}. Error: {e}")
+                    try:
+                        if driver.current_window_handle != main_tab:
+                            driver.close()
+                            driver.switch_to.window(main_tab)
+                    except Exception:  # pylint: disable=broad-except
+                        pass
+                    driver.save_screenshot(
+                        os.path.join(reports_folder, f"ERROR_{label}.png")
+                    )
+                    print("  Flagged: not registered / no matching diploma record.")
+                    print("Refreshing page to continue with the next student...")
+                    driver.get(TARGET_URL)
+
+        except (NoSuchElementException, TimeoutException) as e:
+            print(f"A critical error occurred while processing {excel_file}: {e}")
+            driver.save_screenshot(os.path.join(OUTPUT_ROOT, "main_error.png"))
+
+
+# List of Excel files for the legacy flat-file flow (process_student_reports()).
+# Each file must have columns:
+#   الدبلوم (or رقم الخطة / البرنامج) -> diploma: plan number or name (see DIPLOMAS)
+#   اسم الطالب                        -> student name
+#   هوية الطالب                       -> student national ID
+# Different diplomas may be mixed in the same file; reports are saved under
+# student_reports/<plan>_<slug>/ (e.g. student_reports/911_safety/).
+# Not used by default anymore -- pass --legacy to run this flow instead of the
+# branch-based one below.
+LEGACY_EXCEL_FILES = [
+    r"E:\ML\code\projects\selenium\files\safety_diploma\level1.xlsx",
+    r"E:\ML\code\projects\selenium\files\safety_diploma\level2.xlsx",
+    r"E:\ML\code\projects\selenium\files\safety_diploma\level3.xlsx",
+    r"E:\ML\code\projects\selenium\files\safety_diploma\level4.xlsx",
+    r"E:\ML\code\projects\selenium\files\safety_diploma\level5.xlsx",
+    r"E:\ML\code\projects\selenium\files\safety_diploma\level6.xlsx",
+    r"E:\ML\code\projects\selenium\files\safety_diploma\level7.xlsx",
+    r"E:\ML\code\projects\selenium\files\safety_diploma\level8.xlsx",
+]
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Generate TVTC training-record reports from the data/*_students.xlsx "
+                     "branch files, saving into students_reports/<branch>/<diploma>/<level>/."
+    )
+    parser.add_argument(
+        "--branch", default=None,
+        help="Restrict to one branch: its GUID or exact name from data/branches.json "
+             "(e.g. --branch 5407eb67-52a7-4ede-bd68-77e5fab52ed3).",
+    )
+    parser.add_argument(
+        "--student", default=None,
+        help="Restrict to one student's report by national ID (nationalId).",
+    )
+    parser.add_argument(
+        "--format", choices=["screenshot", "pdf"], default="screenshot",
+        help="Output format (default: screenshot).",
+    )
+    parser.add_argument(
+        "--legacy", action="store_true",
+        help="Run the old flat-file flow (LEGACY_EXCEL_FILES -> student_reports/<plan>_<slug>/) "
+             "instead of the branch-based one.",
+    )
+    return parser.parse_args()
+
+
 # --- Main Execution ---
 if __name__ == "__main__":
-    # List of Excel files to process. Each file must have these columns:
-    #   الدبلوم (or رقم الخطة / البرنامج) -> diploma: plan number or name (see DIPLOMAS)
-    #   اسم الطالب                        -> student name
-    #   هوية الطالب                       -> student national ID
-    # Different diplomas may be mixed in the same file; reports are saved under
-    # student_reports/<plan>_<slug>/ (e.g. student_reports/911_safety/).
-    excel_files_list = [
-        r"files\students.xlsx",
-    ]
+    args = parse_args()
 
-    # Choose output format: "screenshot" or "pdf"
-    output_format_choice = "screenshot"  # Change to "pdf" to generate PDFs instead
-
-    process_student_reports(excel_files_list, output_format=output_format_choice)
+    if args.legacy:
+        process_student_reports(LEGACY_EXCEL_FILES, output_format=args.format)
+    else:
+        process_branch_reports(
+            output_format=args.format, branch=args.branch, student_id=args.student,
+        )
 
     print("\nScript finished.")
     time.sleep(5)

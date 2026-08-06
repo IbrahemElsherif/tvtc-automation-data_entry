@@ -23,6 +23,38 @@ Batch CLIs live in `scripts/`; run them **from the repo root** (they resolve
   Arabic name in the diploma column. Supported: 911 safety, 86209 nursing,
   92198 AI, 368 office-admin-tech, 942 law, 1081 hospital-admin, 908 office-admin,
   909 business-admin, 498 HR-tech, 907 cybersecurity.
+
+  `capture_report()` holds the shared "drive one student's report page and save
+  it" logic, used by both entry points below (extracted so branch-sourced
+  reports don't duplicate the Selenium-driving code):
+  - `process_student_reports(excel_files, output_format)` — the original flow
+    described above; input columns are the Arabic `اسم الطالب`/`هوية الطالب` +
+    a diploma column; output is the flat `student_reports/<plan>_<slug>/` layout.
+    Not run by default anymore — pass `--legacy` on the CLI (see below).
+  - `process_branch_reports(excel_files=None, output_format=..., branch=None,
+    student_id=None)` — the **default** flow. Sources students from the TLI
+    branch Excel files under `data/` (columns `studentName`, `nationalId`,
+    `diplomName`, `levelName`, `branch` — see "Planned: TLI middleware
+    integration" below for where these come from), and saves each report under
+    `students_reports/<branch>/<diploma>/<level>/` (nested; a separate tree
+    from both `data/` and the flat `student_reports/`). The diploma folder
+    name still requires `resolve_diploma()` to succeed, since the TVTC record
+    row is matched on plan number regardless of the output layout — students
+    whose `diplomName` doesn't match anything in `DIPLOMAS` are skipped with a
+    console warning (watch for Arabic hamza spelling mismatches, e.g.
+    `الادارة` vs `الإدارة`). **Skips any student whose report file already
+    exists** under `students_reports/` before doing any Selenium work — safe to
+    re-run repeatedly to pick up where a bulk collection run left off.
+
+  CLI (`python scripts/student_report.py [...]`, from the repo root, `automation`
+  env):
+  - `--branch <guid-or-name>` — restrict to one branch (resolved against
+    `data/branches.json`; accepts either the branch's `guid` or its exact `name`).
+  - `--student <national-id>` — restrict to one student, searched for within
+    whichever branch file(s) apply.
+  - `--format screenshot|pdf` — output format (default `screenshot`).
+  - `--legacy` — run `process_student_reports()` against `LEGACY_EXCEL_FILES`
+    instead of the branch-based default.
 - **`scripts/report_review.py`** — the review engine (data model + criteria + Excel
   writer). Two data sources feed the same model:
   - `scrape_report_dom(driver)` — reads the live report tab (accurate, no OCR).
@@ -140,8 +172,50 @@ Error codes: 422 unrecognised diploma / invalid input, 404 no matching record,
   so "deploy" = `git pull` + restart `run_api.py` on this machine.
 - `legacy/` holds retired one-off scripts (tahseel, compare_reports, …) — don't
   extend them.
-- **Never commit student data**: `files/`, `student_reports/`, `*.xlsx`, `*.png`,
-  `*.pdf`, `docs/` debug dumps, and `chrome_automation_profile/` are gitignored.
+- **Never commit student data**: `files/`, `student_reports/`, `students_reports/`,
+  `data/`, `*.xlsx`, `*.png`, `*.pdf`, `docs/` debug dumps, and
+  `chrome_automation_profile/` are gitignored.
+
+## TLI middleware integration (in progress)
+
+Target architecture is three layers:
+
+1. **TLI server (external)** — `GET api1.sstli.com/api/branches/all` returns every
+   branch (`code`, `name`, `guid`, `diplomas: [...]`, ...); saved locally as
+   `data/branches.json`. `GET .../api/StudentStudyInfo/by-branch/<branch-guid>`
+   returns that branch's students (`studentName`, `studentTel`, `nationalId`,
+   `diplomName`, `levelName`, `batchName`, `code`); saved per branch as
+   `data/<branch-name>_students.xlsx` (built by throwaway scripts under
+   `diagnostics/`, not yet a permanent script). No auth required on either
+   endpoint.
+2. **`scripts/student_report.py`'s `process_branch_reports()` (built)** — reads
+   `data/*_students.xlsx`, drives TVTC via Selenium, and saves each report under
+   `students_reports/<branch>/<diploma>/<level>/`. Supports `--branch` and
+   `--student` to scope a run, and skips students whose report already exists.
+   See the "What the scripts do" section above for full CLI details.
+3. **Middleware / GUI (not yet built)** — a GUI would submit `{id, branch,
+   diploma}`, and something would locate the matching file under
+   `students_reports/` (or trigger `process_branch_reports(branch=..., student_id=...)`
+   / the FastAPI `POST /reports` if it's missing) and return it. Not started.
+
+Design decisions made so far:
+
+- **Match students to report files by `nationalId` only**, not by name — names
+  round-trip correctly from TLI's JSON into the saved filenames (verified by
+  spot-check), but the ID is the more robust key. Filenames follow the pattern
+  `<studentName>_<nationalId>_report.<ext>`.
+- **Report images stay as plain files on disk** (under `students_reports/`)
+  rather than being embedded as binary blobs in a database — reports get
+  regenerated/updated over time, so a database would either go stale or need
+  constant re-writes of large binary fields. A future document store should
+  hold only metadata + a reference (file path) to the on-disk image.
+- **`data/`, `students_reports/`, and `student_reports/` are all gitignored** —
+  `data/` holds raw TLI JSON/Excel exports (real names + national IDs), so it
+  needs the same protection as the existing student-data folders.
+- **Per-student record store**: leaning toward a document store (e.g. MongoDB)
+  keyed by `nationalId` (+ diploma/branch), one document per student, holding
+  the TLI metadata fields plus a computed/looked-up path to its current report
+  file. Not yet implemented — still deciding on retrieval performance needs.
 
 ## Conventions
 

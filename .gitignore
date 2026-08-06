@@ -1,5 +1,7 @@
 # --- Student data / captured reports (NEVER commit) ---
 /student_reports
+/students_reports
+/data
 /files
 *.png
 *.xlsx
