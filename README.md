@@ -26,13 +26,16 @@ selenium/
 ├── run_api.py                # start the API server
 │
 ├── scripts/                  # batch CLIs (run from the repo root)
-│   ├── student_report.py     #   download reports from an Excel list
+│   ├── student_report.py     #   download reports (TLI branch files, or an Excel list)
+│   ├── compare_grades.py     #   compare a grades workbook against live records
+│   ├── reports_by_sheet.py   #   download reports, one folder per workbook sheet
 │   ├── report_review.py      #   optional automated review engine (scores/GPA/status)
 │   ├── review_backlog.py     #   OCR-review already-downloaded screenshots
 │   ├── seed_expected_subjects.py  # build the expected-subjects reference sheet
 │   ├── add_student_to_subject.py  # other portal automations (bulk-add to a class)
 │   └── add_subject.py        #   "
 │
+├── specs/                    # mission, tech stack, roadmap
 ├── tests/                    # unit/API tests (no browser needed) — run in CI
 ├── diagnostics/              # throwaway dev/debug scripts (diag_*.py)
 ├── legacy/                   # retired one-off scripts, kept for reference
@@ -117,15 +120,23 @@ browser down, `502` capture failed.
 
 ## Batch CLI
 
-Edit `excel_files_list` in `scripts/student_report.py`'s `__main__`, then run
-**from the repo root** (the scripts resolve input/output folders from the
-working directory):
+Run every script **from the repo root**. The scripts resolve input and output
+folders from the working directory.
+
+### Branch reports (default)
 
 ```bash
-C:/Users/ebrah/anaconda3/envs/automation/python.exe scripts/student_report.py
+C:/Users/ebrah/anaconda3/envs/automation/python.exe scripts/student_report.py [--branch <guid-or-name>] [--student <national-id>] [--format screenshot|pdf]
 ```
 
-Each input Excel needs these columns (diplomas may be mixed in one file):
+The script reads the TLI branch files `data/*_students.xlsx` and saves each
+report under `students_reports/<branch>/<diploma>/<level>/`. It skips reports
+that already exist.
+
+### Legacy Excel list
+
+Add `--legacy` to read `LEGACY_EXCEL_FILES` instead. Each input Excel needs
+these columns (diplomas may be mixed in one file):
 
 | Column | Meaning |
 |--------|---------|
@@ -134,6 +145,18 @@ Each input Excel needs these columns (diplomas may be mixed in one file):
 | `هوية الطالب` | student national ID |
 
 Reports are saved under `student_reports/<plan>_<slug>/` (e.g. `911_safety/`).
+
+### Grades workbooks ("كشف كنترول النتيجة")
+
+```bash
+# compare workbook grades against the live records -> student_reports/grade_comparison.xlsx
+python scripts/compare_grades.py "files/grades/<workbook>.xlsx" --diploma 911 [--dry-run]
+
+# download every student's report, one folder per sheet -> files/<sheet>/
+python scripts/reports_by_sheet.py "files/grades/<workbook>.xlsx" --diploma 911 [--dry-run]
+```
+
+`--dry-run` parses the workbook and prints what it found. It does not open Chrome.
 
 ---
 
@@ -145,7 +168,7 @@ Reports are saved under `student_reports/<plan>_<slug>/` (e.g. `911_safety/`).
 | 86209 | إدارة التمريض |
 | 92198 | الذكاء الاصطناعي |
 | 368 | التقنية الإدارية — الإدارة المكتبية |
-| 99305 | القانون |
+| 99305 (alias 942) | القانون |
 | 1081 | إدارة المستشفيات والخدمات الصحية |
 | 908 | الإدارة المكتبية |
 | 909 | إدارة الأعمال |

@@ -16,13 +16,17 @@ Batch CLIs live in `scripts/`; run them **from the repo root** (they resolve
   file. An inline automated review exists but is gated behind `ENABLE_REVIEW`
   (default `False` → download-only).
 
-  Diplomas are defined in the `DIPLOMAS` registry, keyed by plan number (رقم
-  الخطة). The record row shows the program as `<name> (<plan>)`, e.g.
+  Diplomas are defined once, in `app/diplomas.py` (`DIPLOMAS`, keyed by plan
+  number / رقم الخطة). `student_report.py` imports that registry and exposes it
+  in its older `(plan, info)` shape (`info` = `name`, `slug`, `plans`) — do not
+  add a second copy. The record row shows the program as `<name> (<plan>)`, e.g.
   `إدارة السلامة (911)`, so the row is matched by institute + plan number — unique
-  and language-proof. `resolve_diploma()` accepts either a plan number or the
-  Arabic name in the diploma column. Supported: 911 safety, 86209 nursing,
-  92198 AI, 368 office-admin-tech, 99305 law, 1081 hospital-admin, 908 office-admin,
-  909 business-admin, 498 HR-tech, 907 cybersecurity.
+  and language-proof. A diploma can carry plan **aliases**: law is `99305` but
+  our institute's rows show `942`, so the row matches either. `resolve_diploma()`
+  accepts a plan number (or alias) or the Arabic name. Supported: 911 safety,
+  86209 nursing, 92198 AI, 368 office-admin-tech, 99305 law (alias 942),
+  1081 hospital-admin, 908 office-admin, 909 business-admin, 498 HR-tech,
+  907 cybersecurity.
 
   `capture_report()` holds the shared "drive one student's report page and save
   it" logic, used by both entry points below (extracted so branch-sourced
@@ -104,6 +108,19 @@ Batch CLIs live in `scripts/`; run them **from the repo root** (they resolve
   [--sheet NAME]... [--out PATH] [--format screenshot|pdf] [--limit N]
   [--dry-run]`. Tests: `tests/test_compare_grades.py` (no Chrome needed; the
   fixtures reproduce the real merged-cell layout).
+- **`scripts/reports_by_sheet.py`** — download-only companion to
+  `compare_grades.py`. Parses a multi-sheet grades workbook with
+  `compare_grades`' parser and saves every student's report under
+  `files/<sheet name>/<studentName>_<nationalId>_report.png`. Students are
+  **not** merged across sheets: the folder per sheet is the deliverable, so a
+  student on two sheets gets two copies. Sheets that are plain rosters (a name
+  column + an ID column, or no header at all) parse too. Existing reports are
+  skipped unless `--refresh`.
+
+  Usage: `python scripts/reports_by_sheet.py <workbook.xlsx> --diploma 911
+  [--sheet NAME]... [--fold SRC=DST]... [--format screenshot|pdf] [--limit N]
+  [--refresh] [--dry-run]`. `--fold` merges sheet SRC's students into sheet DST
+  and drops SRC.
 - **`scripts/report_review.py`** — the review engine (data model + criteria + Excel
   writer). Two data sources feed the same model:
   - `scrape_report_dom(driver)` — reads the live report tab (accurate, no OCR).
@@ -185,7 +202,7 @@ lock (Selenium isn't concurrent — one report at a time).
 
 Structure:
 - `app/config.py` — Pydantic-Settings config (env prefix `TVTC_`).
-- `app/diplomas.py` — `DIPLOMAS` registry + `resolve_diploma()` (plan number or name).
+- `app/diplomas.py` — the single `DIPLOMAS` registry + `resolve_diploma()` (plan number, alias or name). `scripts/student_report.py` imports it.
 - `app/browser.py` — Chrome/profile/login-sync (hardened copy of student_report.py's setup).
 - `app/report_service.py` — `ReportService`: driver lifecycle + `generate_report()`.
 - `app/schemas.py` — Pydantic v2 request/response models.
