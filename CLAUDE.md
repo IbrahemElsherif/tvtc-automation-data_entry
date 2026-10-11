@@ -21,7 +21,7 @@ Batch CLIs live in `scripts/`; run them **from the repo root** (they resolve
   `إدارة السلامة (911)`, so the row is matched by institute + plan number — unique
   and language-proof. `resolve_diploma()` accepts either a plan number or the
   Arabic name in the diploma column. Supported: 911 safety, 86209 nursing,
-  92198 AI, 368 office-admin-tech, 942 law, 1081 hospital-admin, 908 office-admin,
+  92198 AI, 368 office-admin-tech, 99305 law, 1081 hospital-admin, 908 office-admin,
   909 business-admin, 498 HR-tech, 907 cybersecurity.
 
   `capture_report()` holds the shared "drive one student's report page and save
@@ -55,6 +55,55 @@ Batch CLIs live in `scripts/`; run them **from the repo root** (they resolve
   - `--format screenshot|pdf` — output format (default `screenshot`).
   - `--legacy` — run `process_student_reports()` against `LEGACY_EXCEL_FILES`
     instead of the branch-based default.
+- **`scripts/compare_grades.py`** — compares a "كشف كنترول النتيجة" Excel
+  workbook against the scores on each student's live training record, and
+  writes the differences to `student_reports/grade_comparison.xlsx` (sheets:
+  `mismatches` = the notes, `details` = every subject compared, `students` =
+  per-student status + note count; rows carry `الورقة` and `المستوى` naming
+  their source).
+
+  **Workbook shape** (see `files/grades/` for a real one): one worksheet per
+  intake, all for the same diploma, each declaring its own level via
+  `المستوى التدريبي : الأول`. Per sheet: `م | اسم المتدرب | رقم الهوية`, then a
+  merged `المقررات الدراسية` band in which **each subject spans four columns** —
+  `درجة الاختبار` (60) | `مشاركة` (20) | `أسئلة شفهية` (20) | `اجمالي الدرجة`
+  (100) — with the subject name itself a merged cell over those four.
+  `ملاحظات` and `عدد المتغيبين` sit **outside** the band.
+
+  Three things the parser depends on, all learned from the real file:
+  - **Merged cells carry the structure**, so `load_grid()` expands every merged
+    range (filling each cell with the anchor's value) before reading anything.
+    Reading via plain `pd.read_excel` loses the subject names entirely.
+  - **The `المقررات الدراسية` merged span bounds the subjects**, which is what
+    keeps `ملاحظات` / `عدد المتغيبين` from being mistaken for subjects.
+  - **`اجمالي الدرجة` is the only number compared** against the record's
+    `الدرجة`; the 60/20/20 components are not checked. If a sheet somehow lacks
+    a total column the parts are summed and the row is noted.
+
+  Header rows are found positionally (locate the ID column, then the first row
+  holding an 8+ digit ID), so sheets with an extra blank row parse identically.
+  IDs arrive from openpyxl as floats (`1000000001.0`) and are normalised.
+  Non-control sheets are skipped with a warning instead of aborting.
+
+  `collect_students()` **merges students across sheets by national ID**: someone
+  on three levels is fetched from TVTC once and compared against all three
+  levels' subjects together. Required for correctness, not just speed — the
+  "مقرر في السجل غير موجود في الملف" check needs the student's full subject set,
+  or each sheet would flag the other sheets' subjects as extra. It also
+  collapses rows that repeat a student on the **same** sheet: identical repeats
+  are dropped, repeats that disagree on a score are kept and flagged with
+  `NOTE_SHEET_CONFLICT` (the real workbook has one).
+
+  Subjects are matched by fuzzy Arabic name across **all** semester tables, with
+  a hit in the sheet's own level preferred when several match; a repeated course
+  passes if any attempt matches. `--dry-run` parses the workbook and prints what
+  it found without opening Chrome (the `import student_report` is deliberately
+  deferred into `run()` for this reason — importing it launches Selenium).
+
+  Usage: `python scripts/compare_grades.py <workbook.xlsx> --diploma 911
+  [--sheet NAME]... [--out PATH] [--format screenshot|pdf] [--limit N]
+  [--dry-run]`. Tests: `tests/test_compare_grades.py` (no Chrome needed; the
+  fixtures reproduce the real merged-cell layout).
 - **`scripts/report_review.py`** — the review engine (data model + criteria + Excel
   writer). Two data sources feed the same model:
   - `scrape_report_dom(driver)` — reads the live report tab (accurate, no OCR).
