@@ -30,6 +30,19 @@ def test_resolve_by_plan_or_name(value, plan):
     assert resolved.plan == plan
 
 
+def test_plan_aliases_are_unique_across_diplomas():
+    plans = [p for d in DIPLOMAS.values() for p in d.plans]
+    assert len(set(plans)) == len(plans)
+
+
+@pytest.mark.parametrize("value", ["942", "99305", "القانون (942)"])
+def test_law_resolves_from_either_plan_number(value):
+    resolved = resolve_diploma(value)
+    assert resolved is not None
+    assert resolved.plan == "99305"
+    assert resolved.plans == ("99305", "942")
+
+
 def test_specific_name_wins_over_substring():
     # "التقنية الإدارية تخصص الإدارة المكتبية" (368) contains
     # "الإدارة المكتبية" (908); the longer, more specific name must win.
@@ -48,7 +61,7 @@ def test_specific_name_wins_over_substring():
         ("دبلوم الأمن السيبراني", "907"),
         ("دبلوم إدارة التمريض", "86209"),
         ("دبلوم إدارة المستشفيات و الخدمات الصحية", "1081"),  # spaced "و"
-        ("دبلوم القانون", "942"),
+        ("دبلوم القانون", "99305"),
     ],
 )
 def test_resolve_spelling_variants(value, plan):

@@ -17,6 +17,14 @@ class Diploma(NamedTuple):
     plan: str   # رقم الخطة, e.g. "911"
     name: str   # Arabic program name
     slug: str   # Latin slug, used to name the output folder
+    # Other plan numbers the record row can show for this diploma. Most
+    # diplomas have none; القانون shows 942 on our institute's rows.
+    aliases: tuple[str, ...] = ()
+
+    @property
+    def plans(self) -> tuple[str, ...]:
+        """Every plan number that identifies this diploma on a record row."""
+        return (self.plan, *self.aliases)
 
 
 # Keyed by plan number. Order matters for name matching: a longer, more specific
@@ -29,7 +37,7 @@ DIPLOMAS: dict[str, Diploma] = {
         Diploma("86209", "إدارة التمريض", "nursing"),
         Diploma("92198", "الذكاء الاصطناعي", "ai"),
         Diploma("368", "التقنية الإدارية تخصص الإدارة المكتبية", "office_admin_tech"),
-        Diploma("942", "القانون", "law"),
+        Diploma("99305", "القانون", "law", aliases=("942",)),
         Diploma("1081", "إدارة المستشفيات والخدمات الصحية", "hospital_admin"),
         Diploma("908", "الإدارة المكتبية", "office_admin"),
         Diploma("909", "إدارة الأعمال", "business_admin"),
@@ -37,6 +45,9 @@ DIPLOMAS: dict[str, Diploma] = {
         Diploma("907", "الأمن السيبراني", "cybersecurity"),
     ]
 }
+
+# Every plan number (main + aliases) -> its diploma.
+_BY_PLAN: dict[str, Diploma] = {p: d for d in DIPLOMAS.values() for p in d.plans}
 
 
 _ALEF_VARIANTS = re.compile(r"[أإآ]")
@@ -61,8 +72,8 @@ def resolve_diploma(value: object) -> Diploma | None:
     text = str(value).strip()
     # 1) A known plan number appearing anywhere in the text wins (unambiguous).
     for num in re.findall(r"\d+", text):
-        if num in DIPLOMAS:
-            return DIPLOMAS[num]
+        if num in _BY_PLAN:
+            return _BY_PLAN[num]
     norm = _normalize(text)
     if not norm:
         return None

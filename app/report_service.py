@@ -192,10 +192,14 @@ class ReportService:
             EC.element_to_be_clickable((By.XPATH, "//button[contains(text(), 'موافق')]"))
         ).click()
 
-        # 2) Find the record row by institute + plan number (unique).
+        # 2) Find the record row by institute + plan number (unique). A
+        #    diploma can show under more than one plan number, so match any.
+        plan_clause = " or ".join(
+            f"contains(text(), '({plan})')" for plan in diploma.plans
+        )
         row_xpath = (
             f"//tr[.//td[contains(text(), '{s.target_institute}')] and "
-            f".//td[contains(text(), '({diploma.plan})')]]"
+            f".//td[{plan_clause}]]"
         )
         try:
             row = WebDriverWait(driver, s.element_timeout).until(

@@ -90,7 +90,7 @@ C:/Users/ebrah/anaconda3/envs/automation/python.exe run_api.py
 ```bash
 curl -X POST http://127.0.0.1:8000/reports \
   -H "Content-Type: application/json" \
-  -d '{"student_id":"1134205390","diploma":"911","student_name":"تركي محمد علي عياشي","output_format":"png"}'
+  -d '{"student_id":"1000000004","diploma":"911","student_name":"تركي محمد علي عياشي","output_format":"png"}'
 ```
 
 `diploma` accepts a **plan number** (`911`) or the **Arabic name** (`إدارة السلامة`).
@@ -98,14 +98,14 @@ curl -X POST http://127.0.0.1:8000/reports \
 
 ```json
 {
-  "student_id": "1134205390",
+  "student_id": "1000000004",
   "student_name": "تركي محمد علي عياشي",
   "diploma_name": "إدارة السلامة",
   "plan_number": "911",
   "status": "مستمر",
   "output_format": "png",
   "report_path": "student_reports/911_safety/....png",
-  "download_url": "/reports/download?student_id=1134205390&diploma=911&output_format=png"
+  "download_url": "/reports/download?student_id=1000000004&diploma=911&output_format=png"
 }
 ```
 
@@ -145,7 +145,7 @@ Reports are saved under `student_reports/<plan>_<slug>/` (e.g. `911_safety/`).
 | 86209 | إدارة التمريض |
 | 92198 | الذكاء الاصطناعي |
 | 368 | التقنية الإدارية — الإدارة المكتبية |
-| 942 | القانون |
+| 99305 | القانون |
 | 1081 | إدارة المستشفيات والخدمات الصحية |
 | 908 | الإدارة المكتبية |
 | 909 | إدارة الأعمال |
