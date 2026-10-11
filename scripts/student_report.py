@@ -6,6 +6,7 @@ It uses Selenium WebDriver to navigate the web interface, input student data, an
 
 # pylint: disable=import-error
 import os
+import sys
 import re
 import glob
 import json
@@ -214,80 +215,36 @@ TARGET_INSTITUTE = "معهد السعودي المتخصص العالي للتد
 # flag, so re-enabling it later is a one-line change.
 ENABLE_REVIEW = False
 
-# Supported diplomas, keyed by plan number (رقم الخطة). The record row shows the
-# program as "<arabic name> (<plan>)", e.g. "إدارة السلامة (911)", so the plan
-# number is a unique, language-proof way to pick the right row. The Latin slug is
-# only used to name the output folder under student_reports/.
+# Supported diplomas come from app/diplomas.py, the one registry shared with the
+# API. The record row shows the program as "<arabic name> (<plan>)", e.g.
+# "إدارة السلامة (911)", so the plan number picks the right row. This module keeps
+# the older (plan, info-dict) shape its callers use: info holds "name", "slug"
+# and "plans" (every plan number the row can show, e.g. 99305 and 942 for law).
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from app.diplomas import DIPLOMAS as _APP_DIPLOMAS  # noqa: E402
+from app.diplomas import resolve_diploma as _resolve_app_diploma  # noqa: E402
+
 DIPLOMAS = {
-    "911":   {"name": "إدارة السلامة", "slug": "safety"},
-    "86209": {"name": "إدارة التمريض", "slug": "nursing"},
-    "92198": {"name": "الذكاء الاصطناعي", "slug": "ai"},
-    "368":   {"name": "التقنية الإدارية تخصص الإدارة المكتبية", "slug": "office_admin_tech"},
-    "942":   {"name": "القانون", "slug": "law"},
-    "1081":  {"name": "إدارة المستشفيات والخدمات الصحية", "slug": "hospital_admin"},
-    "908":   {"name": "الإدارة المكتبية", "slug": "office_admin"},
-    "909":   {"name": "إدارة الأعمال", "slug": "business_admin"},
-    "498":   {"name": "التقنية الإدارية تخصص إدارة الموارد البشرية", "slug": "hr_tech"},
-    "907":   {"name": "الأمن السيبراني", "slug": "cybersecurity"},
+    plan: {"name": d.name, "slug": d.slug, "plans": list(d.plans)}
+    for plan, d in _APP_DIPLOMAS.items()
 }
 
 # Possible header names for the diploma column in the input Excel.
 DIPLOMA_COLUMN_CANDIDATES = ["الدبلوم", "رقم الخطة", "البرنامج", "diploma", "plan", "الدبلوم/رقم الخطة"]
 
-_ALEF_VARIANTS = re.compile(r"[أإآ]")
-_WHITESPACE = re.compile(r"\s+")
-_DIPLOMA_PREFIX = "دبلوم"
-
-
-def _normalize_diploma_text(text):
-    """Fold Arabic spelling variants: unify hamza alef forms (أ/إ/آ -> ا) and
-    drop all whitespace, so e.g. "الادارة المكتبية" matches "الإدارة المكتبية"
-    and "و الخدمات" matches "والخدمات". Mirrors app/diplomas.py's _normalize()
-    -- ported here rather than imported, since scripts/ and app/ are separate
-    surfaces (see CLAUDE.md), but the two DIPLOMAS registries should stay in
-    sync if either changes.
-    """
-    return _WHITESPACE.sub("", _ALEF_VARIANTS.sub("ا", text))
-
 
 def resolve_diploma(value):
     """Turn a diploma cell value into a (plan_number, info) pair.
 
-    The cell may hold the plan number directly ("911", or "إدارة السلامة (911)")
-    or an Arabic name -- tolerating hamza/whitespace spelling variants and a
-    "دبلوم" prefix (the TLI branch API's diplomName values, e.g. "دبلوم الادارة
-    المكتبية" without a hamza, previously failed to resolve at all).
-    Returns (plan_number, {"name","slug"}) or (None, None) if unrecognised.
+    The cell may hold a plan number ("911", "إدارة السلامة (911)", or an alias
+    such as 942 for law) or an Arabic name, with hamza/whitespace spelling
+    variants and a "دبلوم" prefix. See app.diplomas.resolve_diploma().
+    Returns (plan_number, info) or (None, None) if unrecognised.
     """
-    text = str(value).strip()
-    # 1) A plan number appearing anywhere in the cell wins (unambiguous).
-    for num in re.findall(r"\d+", text):
-        if num in DIPLOMAS:
-            return num, DIPLOMAS[num]
-    norm = _normalize_diploma_text(text)
-    if not norm:
+    diploma = _resolve_app_diploma(value)
+    if diploma is None:
         return None, None
-    # 2) A registry name contained in the input (specific names are listed
-    #    first in DIPLOMAS, so e.g. 368's longer name is tried before 908's
-    #    shorter one -- though the direction of containment here means the
-    #    *shorter* name naturally wins when both would otherwise match).
-    for num, info in DIPLOMAS.items():
-        if info["name"] and _normalize_diploma_text(info["name"]) in norm:
-            return num, info
-    # 3) The input contained in exactly one registry name -- accepts
-    #    shorthands like "إدارة الموارد البشرية" for plan 498; ambiguous
-    #    shorthands (matching more than one registry name) stay unresolved.
-    candidate = norm
-    if candidate.startswith(_DIPLOMA_PREFIX):
-        candidate = candidate[len(_DIPLOMA_PREFIX):]
-    if candidate:
-        matches = [
-            (num, info) for num, info in DIPLOMAS.items()
-            if candidate in _normalize_diploma_text(info["name"])
-        ]
-        if len(matches) == 1:
-            return matches[0]
-    return None, None
+    return diploma.plan, DIPLOMAS[diploma.plan]
 
 
 def find_diploma_column(df):
@@ -408,9 +365,11 @@ def capture_report(student_name, student_id, plan, info, reports_folder, output_
     # Match the record row by institute + plan number. The program
     # cell reads "<name> (<plan>)", e.g. "إدارة السلامة (911)", so the
     # plan number in parentheses uniquely identifies the diploma row.
+    plans = info.get("plans", [plan])
+    plan_clause = " or ".join(f"contains(text(), '({p})')" for p in plans)
     correct_row_xpath = (
         f"//tr[.//td[contains(text(), '{TARGET_INSTITUTE}')] and "
-        f".//td[contains(text(), '({plan})')]]"
+        f".//td[{plan_clause}]]"
     )
     correct_row_element = WebDriverWait(driver, 15).until(
         EC.visibility_of_element_located((By.XPATH, correct_row_xpath))
