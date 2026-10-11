@@ -15,7 +15,7 @@ class ReportRequest(BaseModel):
     model_config = ConfigDict(
         json_schema_extra={
             "example": {
-                "student_id": "1134205390",
+                "student_id": "1000000004",
                 "diploma": "911",
                 "student_name": "تركي محمد علي عياشي",
                 "output_format": "png",
@@ -47,7 +47,7 @@ class ReportRequest(BaseModel):
     @field_validator("student_id", mode="before")
     @classmethod
     def _coerce_and_check_id(cls, v: object) -> str:
-        # Accept ints/floats from JSON (e.g. 1134205390 or 1134205390.0).
+        # Accept ints/floats from JSON (e.g. 1000000004 or 1000000004.0).
         if isinstance(v, float) and v.is_integer():
             v = int(v)
         text = str(v).strip()
