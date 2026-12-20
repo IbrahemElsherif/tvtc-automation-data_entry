@@ -1,10 +1,13 @@
 """Pydantic request/response models (the API's data-validation layer)."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from .review import Outcome
+from .review_job import JobState
 
 OutputFormat = Literal["png", "pdf"]
 
@@ -15,7 +18,7 @@ class ReportRequest(BaseModel):
     model_config = ConfigDict(
         json_schema_extra={
             "example": {
-                "student_id": "1134205390",
+                "student_id": "1000000004",
                 "diploma": "911",
                 "student_name": "تركي محمد علي عياشي",
                 "output_format": "png",
@@ -47,7 +50,7 @@ class ReportRequest(BaseModel):
     @field_validator("student_id", mode="before")
     @classmethod
     def _coerce_and_check_id(cls, v: object) -> str:
-        # Accept ints/floats from JSON (e.g. 1134205390 or 1134205390.0).
+        # Accept ints/floats from JSON (e.g. 1000000004 or 1000000004.0).
         if isinstance(v, float) and v.is_integer():
             v = int(v)
         text = str(v).strip()
@@ -82,7 +85,7 @@ class ReportResponse(BaseModel):
     output_format: OutputFormat
     report_path: str = Field(..., description="Server-side path of the saved report.")
     download_url: str = Field(..., description="GET this to download the report file.")
-    generated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    generated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
 class HealthResponse(BaseModel):
@@ -91,6 +94,39 @@ class HealthResponse(BaseModel):
     status: Literal["ok", "not_authenticated", "browser_down"]
     driver_alive: bool
     authenticated: bool
+
+
+class ConditionInfo(BaseModel):
+    """A review condition, as returned by ``GET /review/conditions``."""
+
+    key: str
+    label: str = Field(..., description="Arabic label shown to staff")
+    enabled: bool = Field(..., description="False if the condition has no rules yet")
+
+
+class StudentReviewInfo(BaseModel):
+    """Review result for one student."""
+
+    name: str
+    student_id: str
+    outcome: Outcome
+    reasons: list[str]
+    status: str | None = Field(None, description="حالة المتدرب on the report page")
+    report_url: str | None = Field(None, description="GET this for the saved screenshot.")
+
+
+class ReviewJobResponse(BaseModel):
+    """Progress and results of a review job."""
+
+    id: str
+    state: JobState
+    diploma_name: str
+    plan_number: str
+    condition: str
+    total: int
+    done: int
+    error: str | None = Field(None, description="Why the job failed, if it did.")
+    results: list[StudentReviewInfo]
 
 
 class ErrorResponse(BaseModel):

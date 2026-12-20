@@ -18,7 +18,7 @@ from app.main import app, get_service
 from app.report_service import ReportResult
 
 VALID_BODY = {
-    "student_id": "1134205390",
+    "student_id": "1000000004",
     "diploma": "911",
     "student_name": "طالب تجريبي",
     "output_format": "png",
@@ -78,12 +78,12 @@ def test_health_ok_with_fake_service(client):
 
 def test_create_report_success(client):
     result = ReportResult(
-        student_id="1134205390",
+        student_id="1000000004",
         student_name="طالب تجريبي",
         diploma=DIPLOMAS["911"],
         status="مستمر",
         output_format="png",
-        file_path=Path("student_reports/911_safety/x_1134205390_report.png"),
+        file_path=Path("student_reports/911_safety/x_1000000004_report.png"),
     )
     use_service(FakeService(result=result))
     resp = client.post("/reports", json=VALID_BODY)
@@ -92,12 +92,12 @@ def test_create_report_success(client):
     assert body["plan_number"] == "911"
     assert body["diploma_name"] == "إدارة السلامة"
     assert body["status"] == "مستمر"
-    assert "student_id=1134205390" in body["download_url"]
+    assert "student_id=1000000004" in body["download_url"]
 
 
 def test_create_report_record_not_found_is_404(client):
     use_service(
-        FakeService(error=StudentRecordNotFoundError("1134205390", "إدارة السلامة", "911"))
+        FakeService(error=StudentRecordNotFoundError("1000000004", "إدارة السلامة", "911"))
     )
     resp = client.post("/reports", json=VALID_BODY)
     assert resp.status_code == 404
@@ -128,7 +128,7 @@ def test_invalid_request_body_is_422(client, override):
 def test_download_unknown_diploma_is_422(client):
     resp = client.get(
         "/reports/download",
-        params={"student_id": "1134205390", "diploma": "nope"},
+        params={"student_id": "1000000004", "diploma": "nope"},
     )
     assert resp.status_code == 422
     assert resp.json()["error"] == "diploma_not_found"

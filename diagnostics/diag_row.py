@@ -25,8 +25,11 @@ import student_report as sr  # importing this launches Chrome and opens TARGET_U
 
 driver = sr.driver
 
-# The student from the failing run.
-TEST_ID = "1134205390"
+# The student from the failing run: pass the national ID on the command line,
+# e.g. `python diagnostics/diag_row.py <national-id>`. Never hardcode a real ID.
+if len(sys.argv) < 2:
+    sys.exit("usage: python diagnostics/diag_row.py <national-id>")
+TEST_ID = sys.argv[1]
 
 target_institute = "معهد السعودي المتخصص العالي للتدريب"
 target_program = "إدارة السلامة"
