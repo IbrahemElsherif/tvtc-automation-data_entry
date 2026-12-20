@@ -73,6 +73,21 @@ function updateStart() {
   $("start").disabled = !(selection.file && $("diploma").value && selection.condition);
 }
 
+// Lock the form and show the running state on the start button.
+function setBusy(busy) {
+  $("fields").disabled = busy;
+  // Change the button only when the state changes, so polls do not restart the spinner.
+  if (($("start").getAttribute("aria-busy") === "true") === busy) return;
+  $("start").setAttribute("aria-busy", String(busy));
+  if (busy) {
+    const spinner = icon("spinner");
+    spinner.classList.add("spin");
+    $("start").replaceChildren(spinner, "جاري المراجعة");
+  } else {
+    $("start").replaceChildren("ابدأ المراجعة");
+  }
+}
+
 /* ---------- File ---------- */
 function setFile(file) {
   if (!file) return;
@@ -178,7 +193,7 @@ function progressText() {
   if (isRunning()) {
     return stopping
       ? `تتوقف المراجعة بعد الطالب الحالي. تمت مراجعة ${count}.`
-      : `جارٍ المراجعة: ${count}`;
+      : `جاري المراجعة: ${count}`;
   }
   return {
     completed: `اكتملت المراجعة: ${count}`,
@@ -262,7 +277,7 @@ function render() {
   const running = isRunning();
   $("empty").hidden = true;
   $("report").hidden = false;
-  $("fields").disabled = running;
+  setBusy(running);
   $("results-title").textContent = `${job.diploma_name} — ${job.condition}`;
   $("progress-text").textContent = progressText();
   $("stop").hidden = !running;
@@ -317,11 +332,11 @@ $("setup").addEventListener("submit", async (e) => {
   body.append("condition", selection.condition);
 
   showError("form-error", "");
-  $("fields").disabled = true;
+  setBusy(true);
   try {
     showJob(await api("/review/jobs", { method: "POST", body }));
   } catch (error) {
-    $("fields").disabled = false;
+    setBusy(false);
     showError("form-error", error.message);
   }
 });
