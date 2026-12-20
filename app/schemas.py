@@ -1,7 +1,7 @@
 """Pydantic request/response models (the API's data-validation layer)."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -85,7 +85,7 @@ class ReportResponse(BaseModel):
     output_format: OutputFormat
     report_path: str = Field(..., description="Server-side path of the saved report.")
     download_url: str = Field(..., description="GET this to download the report file.")
-    generated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    generated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
 class HealthResponse(BaseModel):
