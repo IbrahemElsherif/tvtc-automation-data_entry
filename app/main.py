@@ -6,6 +6,12 @@ GET  /health              -> service + auth status
 GET  /diplomas            -> supported diplomas
 POST /reports             -> generate a report, return metadata + download URL
 GET  /reports/download    -> stream a previously generated report file
+GET  /review/conditions   -> review conditions, in display order
+GET  /review/template     -> Excel template for the student list
+POST /review/jobs         -> upload a student list and start a review
+GET  /review/jobs/{id}    -> progress and results
+POST /review/jobs/{id}/stop    -> stop after the current student
+GET  /review/jobs/{id}/export  -> results as an Excel file
 
 Run:  C:/Users/ebrah/anaconda3/envs/automation/python.exe run_api.py
 Docs: http://127.0.0.1:8000/docs
@@ -17,33 +23,46 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlencode
 
-from fastapi import Depends, FastAPI, Request
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import Depends, FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import (
     FileResponse,
     JSONResponse,
     RedirectResponse,
     Response,
 )
+from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from .config import settings
+from .config import PROJECT_ROOT, settings
 from .diplomas import list_diplomas, resolve_diploma
 from .exceptions import (
     BrowserUnavailableError,
+    ConditionNotAvailableError,
     DiplomaNotFoundError,
+    InvalidRosterError,
     NotAuthenticatedError,
     ReportGenerationError,
     ReportServiceError,
+    ReviewJobNotFoundError,
+    ReviewJobRunningError,
+    RosterTooLargeError,
     StudentRecordNotFoundError,
 )
 from .report_service import ReportService, media_type_for
+from .review import CONDITIONS
+from .review_export import build_workbook
+from .review_job import ReviewJob, ReviewJobManager
+from .roster import parse_roster
+from .roster_template import build_template
 from .schemas import (
+    ConditionInfo,
     DiplomaInfo,
     HealthResponse,
     OutputFormat,
     ReportRequest,
     ReportResponse,
+    ReviewJobResponse,
+    StudentReviewInfo,
 )
 
 
@@ -55,9 +74,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # off the event loop so we don't block startup.
     await run_in_threadpool(service.startup)
     app.state.service = service
+    app.state.review_jobs = ReviewJobManager()
     try:
         yield
     finally:
+        await run_in_threadpool(
+            app.state.review_jobs.shutdown, settings.review_shutdown_timeout
+        )
         await run_in_threadpool(service.shutdown)
 
 
@@ -71,17 +94,18 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# No CORS middleware on purpose: the API has no login and serves student data, so
+# other websites must not be able to read it from a staff member's browser.
 
 
 def get_service(request: Request) -> ReportService:
     """Dependency: the shared ReportService created in lifespan."""
     return request.app.state.service
+
+
+def get_review_jobs(request: Request) -> ReviewJobManager:
+    """Dependency: the shared ReviewJobManager created in lifespan."""
+    return request.app.state.review_jobs
 
 
 def _download_url(student_id: str, plan: str, output_format: str) -> str:
@@ -121,6 +145,31 @@ async def _h_browser(_: Request, exc: BrowserUnavailableError) -> JSONResponse:
 @app.exception_handler(ReportGenerationError)
 async def _h_gen(_: Request, exc: ReportGenerationError) -> JSONResponse:
     return _error(502, "report_generation_failed", str(exc))
+
+
+@app.exception_handler(InvalidRosterError)
+async def _h_roster(_: Request, exc: InvalidRosterError) -> JSONResponse:
+    return _error(422, "invalid_roster", str(exc))
+
+
+@app.exception_handler(RosterTooLargeError)
+async def _h_roster_size(_: Request, exc: RosterTooLargeError) -> JSONResponse:
+    return _error(413, "roster_too_large", str(exc))
+
+
+@app.exception_handler(ConditionNotAvailableError)
+async def _h_condition(_: Request, exc: ConditionNotAvailableError) -> JSONResponse:
+    return _error(422, "condition_not_available", str(exc))
+
+
+@app.exception_handler(ReviewJobNotFoundError)
+async def _h_job(_: Request, exc: ReviewJobNotFoundError) -> JSONResponse:
+    return _error(404, "review_job_not_found", str(exc))
+
+
+@app.exception_handler(ReviewJobRunningError)
+async def _h_job_running(_: Request, exc: ReviewJobRunningError) -> JSONResponse:
+    return _error(409, "review_job_running", str(exc))
 
 
 @app.exception_handler(ReportServiceError)
@@ -200,14 +249,125 @@ async def download_report(
         return _error(422, "diploma_not_found", f"Unrecognised diploma: {diploma!r}")
 
     folder: Path = settings.reports_dir / f"{resolved.plan}_{resolved.slug}"
-    matches = sorted(folder.glob(f"*_{student_id}_report.{output_format}"))
+    matches = list(folder.glob(f"*_{student_id}_report.{output_format}"))
     if not matches:
         return _error(
             404,
             "report_not_found",
             "No report on disk for this student/diploma; POST /reports first.",
         )
-    path = matches[0]
+    # A different name spelling leaves a second file, so serve the newest one.
+    path = max(matches, key=lambda p: p.stat().st_mtime)
     return FileResponse(
         path, media_type=media_type_for(output_format), filename=path.name
     )
+
+
+# --------------------------------------------------------------------------- #
+# Student-list review
+# --------------------------------------------------------------------------- #
+def _excel_response(content: bytes, filename: str) -> Response:
+    return Response(
+        content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+def _job_response(job: ReviewJob) -> ReviewJobResponse:
+    snap = job.snapshot()
+    return ReviewJobResponse(
+        id=job.id,
+        state=snap.state,
+        diploma_name=job.diploma.name,
+        plan_number=job.diploma.plan,
+        condition=job.condition.label,
+        total=snap.total,
+        done=snap.done,
+        error=snap.error,
+        results=[
+            StudentReviewInfo(
+                name=r.name,
+                student_id=r.student_id,
+                outcome=r.outcome,
+                reasons=list(r.reasons),
+                status=r.status,
+                report_url=(
+                    _download_url(r.student_id, job.diploma.plan, "png")
+                    if r.has_report
+                    else None
+                ),
+            )
+            for r in snap.results
+        ],
+    )
+
+
+@app.get("/review/conditions", response_model=list[ConditionInfo], tags=["review"])
+async def review_conditions() -> list[ConditionInfo]:
+    return [
+        ConditionInfo(key=c.key, label=c.label, enabled=c.enabled)
+        for c in CONDITIONS.values()
+    ]
+
+
+@app.get("/review/template", tags=["review"])
+async def review_template() -> Response:
+    """Download an empty student list with the accepted column names."""
+    return _excel_response(await run_in_threadpool(build_template), "students_template.xlsx")
+
+
+@app.post(
+    "/review/jobs", response_model=ReviewJobResponse, status_code=202, tags=["review"]
+)
+async def start_review(
+    file: UploadFile = File(..., description="Excel list: a name and an ID column"),
+    diploma: str = Form(..., description="Plan number or Arabic name, for every row"),
+    condition: str = Form(..., description="Key from GET /review/conditions"),
+    service: ReportService = Depends(get_service),
+    jobs: ReviewJobManager = Depends(get_review_jobs),
+) -> ReviewJobResponse:
+    """Start reviewing an uploaded list; poll ``GET /review/jobs/{id}`` for results."""
+    resolved = resolve_diploma(diploma)
+    if resolved is None:
+        raise DiplomaNotFoundError(diploma)
+    selected = CONDITIONS.get(condition)
+    if selected is None or not selected.enabled:
+        raise ConditionNotAvailableError("شرط المراجعة غير متاح حاليًا")
+
+    content = await file.read(settings.max_upload_bytes + 1)
+    if len(content) > settings.max_upload_bytes:
+        raise RosterTooLargeError("حجم الملف أكبر من المسموح")
+    roster = await run_in_threadpool(parse_roster, content)
+    return _job_response(jobs.start(service, roster, resolved, selected))
+
+
+@app.get("/review/jobs/{job_id}", response_model=ReviewJobResponse, tags=["review"])
+async def review_job(
+    job_id: str, jobs: ReviewJobManager = Depends(get_review_jobs)
+) -> ReviewJobResponse:
+    return _job_response(jobs.get(job_id))
+
+
+@app.post("/review/jobs/{job_id}/stop", response_model=ReviewJobResponse, tags=["review"])
+async def stop_review(
+    job_id: str, jobs: ReviewJobManager = Depends(get_review_jobs)
+) -> ReviewJobResponse:
+    """Stop after the current student. Finished results stay available."""
+    job = jobs.get(job_id)
+    job.stop()
+    return _job_response(job)
+
+
+@app.get("/review/jobs/{job_id}/export", tags=["review"])
+async def export_review(
+    job_id: str, jobs: ReviewJobManager = Depends(get_review_jobs)
+) -> Response:
+    """Download the results so far as an Excel file."""
+    job = jobs.get(job_id)
+    content = await run_in_threadpool(build_workbook, job.snapshot().results)
+    return _excel_response(content, f"review_{job.diploma.plan}.xlsx")
+
+
+# Staff pages (web/review.html). Mounted last, so API routes always win.
+app.mount("/", StaticFiles(directory=PROJECT_ROOT / "web"), name="web")

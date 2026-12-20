@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>مراجعة السجلات التدريبية</title>
+  <script src="theme.js"></script>
+  <link rel="stylesheet" href="ui.css">
+  <link rel="stylesheet" href="review.css">
+</head>
+<body>
+  <!-- Lucide icons (ISC license), the icon set that shadcn/ui uses. -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect width="14" height="14" x="5" y="5" rx="2"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="m3 17 2 2 4-4M3 7l2 2 4-4M13 6h8M13 12h8M13 18h8"/></symbol>
+    <symbol id="i-passed" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-pending" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol>
+    <symbol id="i-failed" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6M9 9l6 6"/></symbol>
+    <symbol id="i-unchecked" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></symbol>
+  </svg>
+
+  <header class="top">
+    <div>
+      <h1>مراجعة السجلات التدريبية</h1>
+      <p>ارفع قائمة الطلاب، واختر الدبلوم وشرط المراجعة.</p>
+    </div>
+    <button type="button" id="theme" class="btn btn-outline btn-icon">
+      <svg class="icon when-light"><use href="#i-moon"/></svg>
+      <svg class="icon when-dark"><use href="#i-sun"/></svg>
+    </button>
+  </header>
+
+  <main>
+    <form id="setup" class="card setup" novalidate>
+      <div class="card-content">
+        <fieldset id="fields" class="field-group">
+          <legend class="sr-only">إعداد المراجعة</legend>
+
+          <div class="field">
+            <span class="label" id="file-label">قائمة الطلاب</span>
+            <label class="drop" id="drop">
+              <input type="file" id="file" accept=".xlsx" aria-labelledby="file-label file-name">
+              <svg class="icon"><use href="#i-upload"/></svg>
+              <strong id="file-name">اختر ملف Excel أو اسحبه هنا</strong>
+              <small>يلزم عمود للاسم وعمود لرقم الهوية</small>
+            </label>
+            <a class="btn btn-link" href="/review/template" download>
+              <svg class="icon"><use href="#i-download"/></svg>تنزيل قالب Excel
+            </a>
+          </div>
+
+          <div class="field">
+            <label class="label" for="diploma">الدبلوم</label>
+            <div class="native-select">
+              <select id="diploma"><option value="">اختر الدبلوم</option></select>
+              <svg class="icon"><use href="#i-chevron"/></svg>
+            </div>
+          </div>
+
+          <div class="field">
+            <div class="menu" id="menu">
+              <button type="button" id="condition" class="btn btn-outline menu-trigger"
+                      aria-haspopup="listbox" aria-expanded="false" aria-controls="conditions">
+                <span>شرط المراجعة</span>
+                <b id="condition-value"></b>
+                <svg class="icon"><use href="#i-chevron"/></svg>
+              </button>
+              <ul id="conditions" class="menu-content" role="listbox" aria-label="شرط المراجعة"
+                  tabindex="-1" hidden></ul>
+            </div>
+          </div>
+
+          <button type="submit" id="start" class="btn btn-default" disabled>ابدأ المراجعة</button>
+        </fieldset>
+        <p id="form-error" class="alert alert-destructive" role="alert" hidden></p>
+      </div>
+    </form>
+
+    <section class="card results" aria-labelledby="results-title">
+      <div id="empty" class="empty">
+        <span class="empty-media"><svg class="icon"><use href="#i-list"/></svg></span>
+        <h2>لا توجد نتائج بعد</h2>
+        <p>تظهر نتيجة كل طالب هنا فور مراجعة سجله.</p>
+      </div>
+
+      <div id="report" class="report" hidden>
+        <div class="card-header">
+          <div>
+            <h2 id="results-title" class="card-title"></h2>
+            <p id="progress-text" class="card-description" role="status"></p>
+          </div>
+          <div class="card-action">
+            <button type="button" id="stop" class="btn btn-outline">
+              <svg class="icon"><use href="#i-stop"/></svg>إيقاف المراجعة
+            </button>
+            <a id="export" class="btn btn-outline" download>
+              <svg class="icon"><use href="#i-download"/></svg>تنزيل النتيجة Excel
+            </a>
+          </div>
+        </div>
+
+        <div class="card-content">
+          <p id="job-error" class="alert alert-destructive" role="alert" hidden></p>
+          <div class="toggle-group" id="filters" role="group" aria-label="تصفية النتائج"></div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">الطالب</th>
+                  <th scope="col">النتيجة</th>
+                  <th scope="col">السبب</th>
+                  <th scope="col">حالة المتدرب</th>
+                  <th scope="col">التقرير</th>
+                </tr>
+              </thead>
+              <tbody id="rows"></tbody>
+            </table>
+            <p id="no-rows" class="no-rows" hidden>لا يوجد طلاب بهذه النتيجة.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="review.js"></script>
+</body>
+</html>

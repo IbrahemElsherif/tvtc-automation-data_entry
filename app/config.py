@@ -49,6 +49,10 @@ class Settings(BaseSettings):
     login_check_timeout: float = 10.0    # waiting for the search field on load
     report_render_wait: float = 3.0      # let the report tab paint before capture
 
+    # --- Student-list review ---
+    max_upload_bytes: int = 5 * 1024 * 1024
+    review_shutdown_timeout: float = 60.0  # let the current student finish
+
     # --- HTTP server ---
     host: str = "0.0.0.0"
     port: int = 8000

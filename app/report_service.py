@@ -17,11 +17,11 @@ from pathlib import Path
 from selenium import webdriver
 from selenium.common.exceptions import (
     ElementClickInterceptedException,
-    NoSuchElementException,
     TimeoutException,
     WebDriverException,
 )
 from selenium.webdriver.common.by import By
+from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 
@@ -40,12 +40,8 @@ from .exceptions import (
     DiplomaNotFoundError,
     NotAuthenticatedError,
     ReportGenerationError,
+    ReportServiceError,
     StudentRecordNotFoundError,
-)
-
-# Enrolment-status values that may appear in the record row (best-effort).
-KNOWN_STATUSES: frozenset[str] = frozenset(
-    {"مستمر", "خريج", "منقطع", "مطوي", "متعثر", "معتذر", "مفصول", "منسحب", "خامل"}
 )
 
 _MEDIA_TYPES: dict[str, str] = {"png": "image/png", "pdf": "application/pdf"}
@@ -61,6 +57,8 @@ class ReportResult:
     status: str | None
     output_format: str
     file_path: Path
+    # Visible text of the report page; None if the page could not be read.
+    record_text: str | None = None
 
 
 def _safe_filename_part(text: str) -> str:
@@ -151,7 +149,7 @@ class ReportService:
                 return self._capture(
                     driver, main_tab, student_id, student_name, resolved, output_format
                 )
-            except (NotAuthenticatedError, StudentRecordNotFoundError, DiplomaNotFoundError):
+            except ReportServiceError:
                 self._return_to_main(driver, main_tab)
                 raise
             except WebDriverException as exc:
@@ -210,39 +208,14 @@ class ReportService:
                 student_id, diploma.name, diploma.plan
             ) from exc
 
-        # Best-effort: read the enrolment status from the row's cells.
-        status = self._extract_status(row)
-
-        # 3) Open the actions menu and click "عرض السجل التدريبي".
-        actions_btn = row.find_element(By.XPATH, ".//button[@aria-haspopup='menu']")
-        driver.execute_script(
-            "arguments[0].scrollIntoView({block: 'center', inline: 'center'});",
-            actions_btn,
-        )
+        # The status comes from this row, not from the report page.
+        status = self._read_status(row)
         try:
-            actions_btn.click()
-        except ElementClickInterceptedException:
-            driver.execute_script("arguments[0].click();", actions_btn)
-
-        item_xpath = f"//*[@role='menuitem'][contains(., '{s.target_report_item}')]"
-        WebDriverWait(driver, s.element_timeout).until(
-            EC.element_to_be_clickable((By.XPATH, item_xpath))
-        ).click()
-
-        # 4) Switch to the report tab.
-        WebDriverWait(driver, s.element_timeout).until(EC.number_of_windows_to_be(2))
-        report_tab = next(h for h in driver.window_handles if h != main_tab)
-        driver.switch_to.window(report_tab)
-        time.sleep(s.report_render_wait)
-        driver.execute_script("window.scrollTo(0, document.body.scrollHeight);")
-        time.sleep(1)
-
-        # 5) Capture and save.
-        file_path = self._save(driver, student_id, student_name, diploma, output_format)
-
-        # 6) Close the report tab and return to the search tab.
-        driver.close()
-        driver.switch_to.window(main_tab)
+            file_path, record_text = self._open_and_save(
+                driver, main_tab, row, student_id, student_name, diploma, output_format
+            )
+        except WebDriverException as exc:
+            raise ReportGenerationError(str(exc), status=status) from exc
 
         return ReportResult(
             student_id=student_id,
@@ -251,15 +224,113 @@ class ReportService:
             status=status,
             output_format=output_format,
             file_path=file_path,
+            record_text=record_text,
+        )
+
+    def _open_and_save(
+        self,
+        driver: webdriver.Chrome,
+        main_tab: str,
+        row: WebElement,
+        student_id: str,
+        student_name: str,
+        diploma: Diploma,
+        output_format: str,
+    ) -> tuple[Path, str | None]:
+        """Open the report of a record row, save it, and return (path, page text)."""
+        s = self._settings
+
+        # 3) Open the actions menu and click "عرض السجل التدريبي".
+        actions_btn = row.find_element(By.XPATH, ".//button[@aria-haspopup='menu']")
+        driver.execute_script(
+            "arguments[0].scrollIntoView({block: 'center', inline: 'center'});",
+            actions_btn,
+        )
+        tabs_before = set(driver.window_handles)
+        self._open_menu_item(driver, actions_btn, s.target_report_item, s.element_timeout)
+
+        # 4) Switch to the report tab.
+        report_tab = self._wait_for_new_tab(driver, tabs_before, s.element_timeout)
+        driver.switch_to.window(report_tab)
+        time.sleep(s.report_render_wait)
+        driver.execute_script("window.scrollTo(0, document.body.scrollHeight);")
+        time.sleep(1)
+
+        # 5) Read the page, then capture and save.
+        record_text = self._read_text(driver)
+        file_path = self._save(driver, student_id, student_name, diploma, output_format)
+
+        # 6) Close the report tab and return to the search tab.
+        driver.close()
+        driver.switch_to.window(main_tab)
+
+        return file_path, record_text
+
+    @staticmethod
+    def _open_menu_item(
+        driver: webdriver.Chrome, button: WebElement, label: str, timeout: float
+    ) -> None:
+        """Open a row's actions menu and click an item.
+
+        The portal sometimes ignores the first click, so the menu is opened again
+        if the item does not appear.
+        """
+        item = (By.XPATH, f"//*[@role='menuitem'][contains(., '{label}')]")
+        attempts = 3
+        for attempt in range(1, attempts + 1):
+            if button.get_attribute("aria-expanded") != "true":
+                try:
+                    button.click()
+                except ElementClickInterceptedException:
+                    driver.execute_script("arguments[0].click();", button)
+            try:
+                WebDriverWait(driver, timeout / attempts).until(
+                    EC.element_to_be_clickable(item)
+                ).click()
+                return
+            except TimeoutException as exc:
+                if attempt == attempts:
+                    raise TimeoutException(f"Menu item did not appear: {label}") from exc
+
+    @staticmethod
+    def _wait_for_new_tab(
+        driver: webdriver.Chrome, before: set[str], timeout: float
+    ) -> str:
+        """Return the tab that is not in ``before``.
+
+        Do not count tabs: staff can open one by hand in the automation window, and
+        taking the wrong tab would save another page as this student's report.
+        """
+        return WebDriverWait(driver, timeout).until(
+            lambda d: next((h for h in d.window_handles if h not in before), False),
+            "The report tab did not open",
         )
 
     @staticmethod
-    def _extract_status(row) -> str | None:
+    def _read_text(driver: webdriver.Chrome) -> str | None:
+        """Visible text of the open page, or None.
+
+        Best-effort: an unreadable page must not stop the report from being saved.
+        """
         try:
-            cells = [c.text.strip() for c in row.find_elements(By.XPATH, "./td")]
-        except (WebDriverException, NoSuchElementException):
+            return driver.find_element(By.TAG_NAME, "body").text
+        except WebDriverException:
             return None
-        return next((c for c in cells if c in KNOWN_STATUSES), None)
+
+    @staticmethod
+    def _read_status(row: WebElement) -> str | None:
+        """The row's cell under the "حالة المتدرب" header, e.g. خريج or مطوي قيده."""
+        try:
+            header = row.find_element(
+                By.XPATH,
+                "./ancestor::table[1]//th[contains(normalize-space(.), 'حالة المتدرب')]",
+            )
+            column = len(header.find_elements(By.XPATH, "./preceding-sibling::*"))
+            # textContent, because the column can be scrolled out of view.
+            text = row.find_elements(By.XPATH, "./td")[column].get_attribute("textContent")
+        except (WebDriverException, IndexError):
+            return None
+        return " ".join((text or "").split()) or None
 
     def _save(
         self,

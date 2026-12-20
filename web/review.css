@@ -1,0 +1,48 @@
+/* Layout and parts that only the review page has. Components are in ui.css. */
+.top, main { max-width: 1280px; margin: 0 auto; padding-inline: 24px; }
+.top { display: flex; justify-content: space-between; align-items: start; gap: 16px; padding-block: 32px 20px; }
+.top h1 { font-size: 1.75rem; font-weight: 700; line-height: 1.3; }
+.top p { color: var(--muted-foreground); }
+
+.when-dark, .dark .when-light { display: none; }
+.dark .when-dark { display: block; }
+
+main {
+  display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 24px;
+  align-items: start; padding-bottom: 48px;
+}
+.setup { position: sticky; top: 16px; }
+.results { min-height: 340px; }
+.report { display: flex; flex-direction: column; gap: 16px; }
+
+.drop {
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  padding: 20px 14px; text-align: center; overflow-wrap: anywhere; cursor: pointer;
+  border: 1px dashed var(--input); border-radius: var(--radius);
+}
+.drop:hover, .drop.over { background: var(--accent); border-color: var(--primary); }
+.drop.filled { border-style: solid; border-color: var(--primary); }
+.drop input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.drop .icon { width: 20px; height: 20px; margin-bottom: 6px; color: var(--primary); }
+.drop strong { font-weight: 600; max-width: 100%; }
+.drop small { font-size: .8125rem; color: var(--muted-foreground); }
+
+.passed { --tone: var(--primary); }
+.pending { --tone: var(--info); }
+.failed { --tone: var(--destructive); }
+.unchecked { --tone: var(--warning); }
+
+td:first-child { min-width: 170px; }
+td:nth-child(3) { min-width: 200px; }
+.name, .reason { display: block; }
+.name { font-weight: 600; }
+.id { font-size: .875rem; font-variant-numeric: tabular-nums; }
+.id, .none, .no-rows { color: var(--muted-foreground); }
+td .btn-link { padding: 0; }
+.no-rows { padding: 32px; text-align: center; }
+
+@media (max-width: 860px) {
+  main { grid-template-columns: minmax(0, 1fr); }
+  .top, main { padding-inline: 16px; }
+  .setup { position: static; }
+}
