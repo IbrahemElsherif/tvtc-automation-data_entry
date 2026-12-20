@@ -75,6 +75,7 @@ class ReportService:
         self._settings = settings or default_settings
         self._driver: webdriver.Chrome | None = None
         self._lock = threading.Lock()
+        self._logged_in = False  # result of the last login check
 
     # ---- lifecycle -------------------------------------------------------
     def startup(self) -> None:
@@ -84,8 +85,7 @@ class ReportService:
         ensure_automation_profile(s)
         sync_login_state(s)
         self._driver = build_driver(s)
-        self._driver.get(s.target_url)
-        if is_logged_in(self._driver, timeout=s.login_check_timeout):
+        if self._open_search_page():
             print("ReportService ready: authenticated.")
         else:
             print(
@@ -103,24 +103,26 @@ class ReportService:
             self._driver = None
 
     # ---- health ----------------------------------------------------------
+    # A report owns the browser while it holds the lock. These checks do not touch
+    # the browser then: navigating away would break that student's report.
     def driver_alive(self) -> bool:
-        if self._driver is None:
-            return False
+        if not self._lock.acquire(blocking=False):
+            return True  # a report is using the browser
         try:
-            _ = self._driver.current_window_handle
-            return True
-        except WebDriverException:
-            return False
+            return self._driver_responds()
+        finally:
+            self._lock.release()
 
     def authenticated(self) -> bool:
-        if not self.driver_alive():
-            return False
-        assert self._driver is not None
+        """Check the portal login. Returns the last known state during a report."""
+        if not self._lock.acquire(blocking=False):
+            return self._logged_in
         try:
-            self._driver.get(self._settings.target_url)
+            return self._driver_responds() and self._open_search_page()
         except WebDriverException:
             return False
-        return is_logged_in(self._driver, timeout=self._settings.login_check_timeout)
+        finally:
+            self._lock.release()
 
     # ---- main operation --------------------------------------------------
     def generate_report(
@@ -157,17 +159,34 @@ class ReportService:
                 raise ReportGenerationError(str(exc)) from exc
 
     # ---- internals -------------------------------------------------------
-    def _require_ready_driver(self) -> webdriver.Chrome:
-        if not self.driver_alive():
-            raise BrowserUnavailableError("Browser session is not available.")
+    # The caller must hold the lock for every method below.
+    def _driver_responds(self) -> bool:
+        if self._driver is None:
+            return False
+        try:
+            _ = self._driver.current_window_handle
+            return True
+        except WebDriverException:
+            return False
+
+    def _open_search_page(self) -> bool:
+        """Open the search page. Return False if the portal asks for a login."""
         assert self._driver is not None
-        driver = self._driver
-        driver.get(self._settings.target_url)
-        if not is_logged_in(driver, timeout=self._settings.login_check_timeout):
+        self._driver.get(self._settings.target_url)
+        self._logged_in = is_logged_in(
+            self._driver, timeout=self._settings.login_check_timeout
+        )
+        return self._logged_in
+
+    def _require_ready_driver(self) -> webdriver.Chrome:
+        if not self._driver_responds():
+            raise BrowserUnavailableError("Browser session is not available.")
+        if not self._open_search_page():
             raise NotAuthenticatedError(
                 "Not logged in to the TVTC portal. Log in via the Chrome window."
             )
-        return driver
+        assert self._driver is not None
+        return self._driver
 
     def _capture(
         self,
