@@ -207,7 +207,10 @@ Structure:
 - `app/report_service.py` — `ReportService`: driver lifecycle + `generate_report()`.
 - `app/schemas.py` — Pydantic v2 request/response models.
 - `app/exceptions.py` — domain errors mapped to HTTP codes in `app/main.py`.
-- `app/main.py` — FastAPI app + lifespan (starts/stops the driver).
+- `app/main.py` — FastAPI app + lifespan (starts/stops the driver). Mounts `web/`
+  at `/` **last**, so API routes always win.
+- `app/review.py`, `app/review_job.py`, `app/review_export.py`, `app/roster.py`,
+  `app/roster_template.py` — the review page's backend (see "Review page" below).
 
 Endpoints:
 - `POST /reports` — body `{student_id, diploma, student_name, output_format}` →
@@ -216,18 +219,63 @@ Endpoints:
 - `GET /reports/download?student_id=&diploma=&output_format=` — streams the file.
 - `GET /diplomas` — list supported diplomas. `GET /health` — auth/driver status.
 
+- `/review/*` — conditions, template, and review jobs (see "Review page" below).
+
+There is no CORS policy, so pages must come from this server.
+`examples/demo.html` does not work when opened as a local file.
+
 Run (opens Chrome, force-closes existing windows on startup):
 ```
 C:/Users/ebrah/anaconda3/envs/automation/python.exe run_api.py
 # docs: http://127.0.0.1:8000/docs
 ```
 Error codes: 422 unrecognised diploma / invalid input, 404 no matching record,
-503 not authenticated or browser down, 502 capture failed.
+503 not authenticated or browser down, 502 capture failed, 409 a review is
+already running, 413 upload too large.
+
+## Review page (`web/review.html`)
+
+Staff upload an Excel list, select one diploma and a condition («شرط المراجعة»),
+and get a result with a reason per student. Spec and decisions:
+`specs/2026-12-20-graduate-review/`. This is separate from `report_review.py`.
+
+- **Flow:** `parse_roster()` → `ReviewJobManager.start()` → one background thread
+  calls `ReportService.generate_report()` per student → the page polls
+  `GET /review/jobs/{id}` every 2 s. One job at a time; the last 10 stay in
+  memory only. Every review opens the live record and saves a new PNG under
+  `student_reports/<plan>_<slug>/`.
+- **Sources:** the status comes from the `حالة المتدرب` column of the student's
+  search row. The exam sentence comes from the report page text. GPA and grade
+  are ignored by decision.
+- **`خريج` results:** `مستوفي`, `متبقي الاختبار الشامل` (graduate, report says
+  `تبقى للمتدرب الاختبار الشامل`), `غير مستوفي`, `تعذرت المراجعة`. A report
+  that does not open is always `تعذرت المراجعة`, whatever the status.
+- **The footer of every report contains `الاختبار الشامل`**, so a pattern must
+  match the full sentence, not only those words.
+- **Failures:** the portal sometimes fails to open a report. `ReportService`
+  opens the actions menu again if a click is ignored, and the job tries the
+  student once more. Find the report tab by comparing handles, never by counting
+  tabs: staff can open a tab by hand. A lost login or a dead browser ends the job.
+
+To add a condition:
+1. Write a check in `app/review.py`: `(status, text) -> CheckResult`.
+2. Pass the check to the matching `Condition` in `CONDITIONS`. This enables the
+   option on the page.
+3. Add tests to `tests/test_review.py`, with fake data only.
+4. For a new `Outcome`, also add it to the outcome map in `web/review.js`, an
+   `i-<class>` icon in `web/review.html`, and a `--tone` rule in `web/review.css`.
+
+The page is plain HTML/CSS/JS. `web/ui.css` holds the shadcn/ui look as plain CSS
+(green theme, light and dark); `web/review.css` holds the page layout.
+
+`diagnostics/preview_review.py` serves the page with **fake** results on port
+8001, for design work. Never upload a real list to it.
 
 ## Tests & CI
 
 - `tests/` — pytest suite that runs **without Chrome**: `tests/test_diplomas.py`
-  (registry/resolver) and `tests/test_api.py` (FastAPI surface with a faked
+  (registry/resolver), `test_review*.py` / `test_roster.py` /
+  `test_report_service.py` (review page) and `tests/test_api.py` (FastAPI surface with a faked
   `ReportService`; the TestClient deliberately skips the lifespan so Selenium
   never starts). Run: `python -m pytest` from the `automation` env.
 - `.github/workflows/ci.yml` — ruff lint + pytest on pushes to `main`/`v*` and

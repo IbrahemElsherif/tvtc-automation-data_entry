@@ -63,3 +63,16 @@ start the next. Each phase ends with passing tests (`python -m pytest`).
 24. **Batch queue.** Queue bulk report runs and show their progress, one
     report at a time.
 25. **Logs.** Write one log line per report attempt, with the result.
+
+## Stage 7 — Review page
+
+The owner asked for this stage before stages 2 to 6. It also adds the `web/`
+mount from phase 17.
+
+26. **Graduate review.** Upload an Excel list, select a diploma and the condition
+    `خريج`, and get a result with a reason per student. Built, live validation in
+    progress. Spec: `specs/2026-12-20-graduate-review/`.
+27. **Level conditions.** Define and add `المستوى الأول` to `المستوى الثامن`. The
+    owner must supply the rule for each level.
+28. **Training conditions.** Define and add `تدريب (1)` and `تدريب (2)`. The owner
+    must supply the rules.

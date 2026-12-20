@@ -1,13 +1,14 @@
 # TVTC Training-Report Automation
 
 Automates the [TVTC training portal](https://pt-web.tvtc.gov.sa) with Selenium to
-pull students' training-record reports ("السجل التدريبي"). It ships two ways to
+pull students' training-record reports ("السجل التدريبي"). It ships three ways to
 use it:
 
+- **Review page** (`web/`) — upload an Excel list and check which students are graduates.
 - **Backend API** (`app/`) — POST a student ID + diploma + name, get the report back.
 - **Batch CLI** (`student_report.py`) — bulk-download reports for a list of students in Excel.
 
-Both share the same Chrome automation profile, so you log in once.
+All of them share the same Chrome automation profile, so you log in once.
 
 ---
 
@@ -22,8 +23,14 @@ selenium/
 │   ├── diplomas.py           #   diploma registry + resolver (plan number or name)
 │   ├── browser.py            #   Chrome / profile / login-sync
 │   ├── report_service.py     #   owns the Selenium driver, captures one report
+│   ├── review.py             #   review conditions (شرط المراجعة) and results
+│   ├── review_job.py         #   background review of one list
+│   ├── review_export.py      #   review results -> Excel
+│   ├── roster.py             #   reads the uploaded student list
+│   ├── roster_template.py    #   the Excel template for that list
 │   └── exceptions.py         #   domain errors -> HTTP codes
-├── run_api.py                # start the API server
+├── web/                      # review page (plain HTML/CSS/JS, no build step)
+├── run_api.py                # start the API server and the page
 │
 ├── scripts/                  # batch CLIs (run from the repo root)
 │   ├── student_report.py     #   download reports (TLI branch files, or an Excel list)
@@ -35,7 +42,7 @@ selenium/
 │   ├── add_student_to_subject.py  # other portal automations (bulk-add to a class)
 │   └── add_subject.py        #   "
 │
-├── specs/                    # mission, tech stack, roadmap
+├── specs/                    # mission, tech stack, roadmap, feature specs
 ├── tests/                    # unit/API tests (no browser needed) — run in CI
 ├── diagnostics/              # throwaway dev/debug scripts (diag_*.py)
 ├── legacy/                   # retired one-off scripts, kept for reference
@@ -70,6 +77,49 @@ once in the Chrome window it opens.
 
 ---
 
+## Review page
+
+The page checks a list of students against one condition and gives a reason for
+each result. Only the condition `خريج` works now. The other conditions are
+visible but disabled.
+
+1. Start the server (see [Backend API](#backend-api)).
+2. Open `http://localhost:8000/review.html`. From another device on the same
+   network, use `http://<machine-ip>:8000/review.html`. Windows Firewall can
+   block port 8000.
+3. Upload an Excel list. All students in one list must have the same diploma.
+4. Select the diploma. Then select `خريج` from «شرط المراجعة».
+5. Start the review. Results appear one by one.
+6. Download the results as an Excel file.
+
+Do not use or close the Chrome window that the server opened.
+
+The list needs one name column and one ID column on the first sheet. The page has
+a link to an Excel template.
+
+| Column | Accepted headers |
+|--------|------------------|
+| Name | `اسم الطالب`, `اسم المتدرب`, `الاسم` |
+| National ID | `هوية الطالب`, `رقم الهوية`, `رقم الهويه`, `الهوية` |
+
+Results for `خريج`:
+
+| Result | Meaning |
+|--------|---------|
+| `مستوفي` | The status is `خريج` and the report says that the student passed the comprehensive exam |
+| `متبقي الاختبار الشامل` | The status is `خريج` and the report says that the exam is still left |
+| `غير مستوفي` | Any other status, or a graduate whose report has neither sentence |
+| `تعذرت المراجعة` | The ID is invalid, the portal has no record, or the report did not open |
+
+Limits:
+
+- The server runs one review at a time. It keeps the last 10 reviews in memory, so
+  a restart deletes them. The report images stay in `student_reports/`.
+- If a student has more than one record in the diploma, the page uses the first one.
+- The page has no password. Anyone on the network can open it and see reports.
+
+---
+
 ## Backend API
 
 Start the server:
@@ -87,6 +137,12 @@ C:/Users/ebrah/anaconda3/envs/automation/python.exe run_api.py
 | `GET`  | `/reports/download` | Download a generated report file |
 | `GET`  | `/diplomas` | List supported diplomas |
 | `GET`  | `/health` | Service + authentication status |
+| `GET`  | `/review/conditions` | List review conditions, with `enabled` for each |
+| `GET`  | `/review/template` | Download the Excel template for a student list |
+| `POST` | `/review/jobs` | Start a review (form fields `file`, `diploma`, `condition`) |
+| `GET`  | `/review/jobs/{id}` | Progress and results so far |
+| `POST` | `/review/jobs/{id}/stop` | Stop after the current student |
+| `GET`  | `/review/jobs/{id}/export` | Download the results as Excel |
 
 ### Example
 
@@ -114,7 +170,8 @@ curl -X POST http://127.0.0.1:8000/reports \
 
 Then `GET` the `download_url` to fetch the file. Error codes: `422` unrecognised
 diploma / invalid input, `404` no matching record, `503` not authenticated /
-browser down, `502` capture failed.
+browser down, `502` capture failed. Review endpoints also use `409` another
+review is running and `413` file larger than 5 MB.
 
 ---
 

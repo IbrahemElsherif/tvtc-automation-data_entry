@@ -28,6 +28,7 @@
 - **FastAPI** + **Uvicorn** serve the HTTP API (`app/`, `run_api.py`).
 - **Pydantic v2** + **pydantic-settings** define schemas and config (env prefix
   `TVTC_`).
+- **python-multipart** reads uploaded files.
 
 ## Record store
 
@@ -40,7 +41,8 @@
 ## Frontend
 
 - **Plain HTML, CSS and JavaScript.** No framework and no build step.
-- The user supplies the design. Code follows that design.
+- The user supplies or approves the design. Code follows that design.
+- The look follows shadcn/ui, written as plain CSS in `web/ui.css`.
 - FastAPI serves the static files and the JSON API from the same process.
 - The frontend calls the API with `fetch()`.
 
